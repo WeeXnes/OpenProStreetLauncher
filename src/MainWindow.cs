@@ -26,9 +26,9 @@ namespace OpenProStreetLauncher
         Build m_latest;
         bool m_latestFailed, m_busy, m_updateOffered;
 
-        readonly Button m_navHome, m_navInstall, m_navSettings;
+        readonly Button m_navHome, m_navInstall, m_navMods, m_navSettings;
         readonly ContentControl m_page = new ContentControl();
-        Control m_homePage, m_installPage, m_settingsPage;
+        Control m_homePage, m_installPage, m_modsPage, m_settingsPage;
 
         // Home
         TextBlock m_folder, m_status;
@@ -44,6 +44,11 @@ namespace OpenProStreetLauncher
         ProgressBar m_progress;
         StackPanel m_stepLog;
         Button m_installButton;
+
+        // Mods
+        TextBlock m_modsFolder, m_modsNote;
+        ProgressBar m_modsProgress;
+        readonly List<ModRow> m_modRows = new List<ModRow>();
 
         // Settings
         RadioButton m_serverDefault, m_serverCustom, m_serverLan;
@@ -99,10 +104,12 @@ namespace OpenProStreetLauncher
             m_navHome = Nav("Home", () => ShowPage(m_homePage));
             m_navInstall = Nav("Install", () => ShowPage(m_installPage));
             m_navInstall.IsVisible = !OperatingSystem.IsWindows();
+            m_navMods = Nav("Mods", () => ShowPage(m_modsPage));
             m_navSettings = Nav("Settings", () => ShowPage(m_settingsPage));
             StackPanel nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
             nav.Children.Add(m_navHome);
             nav.Children.Add(m_navInstall);
+            nav.Children.Add(m_navMods);
             nav.Children.Add(m_navSettings);
             Grid header = new Grid { Height = 60, Margin = new Thickness(24, 0, 20, 0) };
             header.Children.Add(brand);
@@ -110,6 +117,7 @@ namespace OpenProStreetLauncher
 
             m_homePage = BuildHome();
             m_installPage = BuildInstall();
+            m_modsPage = BuildMods();
             m_settingsPage = BuildSettings();
 
             DockPanel root = new DockPanel();
@@ -164,9 +172,11 @@ namespace OpenProStreetLauncher
             m_page.Content = page;
             m_navHome.Classes.Set("active", page == m_homePage);
             m_navInstall.Classes.Set("active", page == m_installPage);
+            m_navMods.Classes.Set("active", page == m_modsPage);
             m_navSettings.Classes.Set("active", page == m_settingsPage);
             if (page == m_homePage) RefreshHome();
             else m_footer.IsVisible = false;
+            if (page == m_modsPage) RefreshMods();
             if (page == m_settingsPage) LoadSettings();
             if (page == m_installPage) RefreshTools();
         }
@@ -997,6 +1007,268 @@ namespace OpenProStreetLauncher
             }
         }
 
+        // ---- Mods ----
+
+        sealed class ModRow : Border
+        {
+            readonly Ellipse m_dot = new Ellipse { Width = 8, Height = 8, Fill = Ui.Idle, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(22, 20, 16, 0) };
+            readonly TextBlock m_status = Ui.Text("", "small");
+            readonly Button m_download, m_install, m_remove;
+
+            public ModPack Pack { get; }
+
+            public ModRow(ModPack pack, bool last, Action<ModPack> onDownload, Func<ModPack, Task> onInstall, Func<ModPack, Task> onRemove)
+            {
+                Pack = pack;
+                TextBlock title = Ui.Text(pack.Name, "strong");
+                TextBlock creator = Ui.Text("by " + pack.Creator, "small");
+                creator.Foreground = Ui.Idle;
+                creator.VerticalAlignment = VerticalAlignment.Bottom;
+                StackPanel heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                heading.Children.Add(title);
+                heading.Children.Add(creator);
+
+                TextBlock summary = Ui.Text(pack.Summary, "small");
+                TextBlock urlText = Ui.Text(pack.Url, "micro");
+                urlText.Foreground = Ui.Idle;
+                m_status.Foreground = Ui.Idle;
+
+                StackPanel info = Ui.Stack(3, heading, summary, urlText, m_status);
+                info.Margin = new Thickness(0, 12, 16, 12);
+                Grid.SetColumn(info, 1);
+
+                m_download = CompactButton("Download", () => onDownload(pack));
+                m_install = CompactButton("Install...", async () => await onInstall(pack));
+                m_remove = CompactButton("Remove", async () => await onRemove(pack));
+                m_remove.IsVisible = false;
+
+                StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 12, 20, 12) };
+                actions.Children.Add(m_download);
+                actions.Children.Add(m_install);
+                actions.Children.Add(m_remove);
+                Grid.SetColumn(actions, 2);
+
+                Grid g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+                g.Children.Add(m_dot);
+                g.Children.Add(info);
+                g.Children.Add(actions);
+
+                Child = g;
+                BorderBrush = Ui.Line;
+                BorderThickness = last ? new Thickness(0) : new Thickness(0, 0, 0, 1);
+            }
+
+            static Button CompactButton(string text, Action click)
+            {
+                Button b = Ui.Button(text, false, click);
+                b.Padding = new Thickness(14, 7);
+                b.MinHeight = 34;
+                return b;
+            }
+
+            public void Update(ModInstallStatus st, bool canInstall)
+            {
+                m_install.IsEnabled = canInstall;
+                m_remove.IsEnabled = canInstall;
+                if (st.Installed)
+                {
+                    m_dot.Fill = Ui.Success;
+                    string countLabel = Pack.Kind == ModKind.RimPack ? "asset pack" : st.InstalledCount + "/" + st.TotalCount + " cars";
+                    m_status.Text = "Installed (" + countLabel + ", " + Math.Max(1, st.Bytes / (1024 * 1024)) + " MB)";
+                    m_status.Foreground = Ui.Success;
+                    m_install.Content = "Reinstall...";
+                    m_remove.IsVisible = true;
+                }
+                else if (st.Partial)
+                {
+                    m_dot.Fill = Ui.Warning;
+                    m_status.Text = "Partially installed (" + st.InstalledCount + "/" + st.TotalCount + " cars found)";
+                    m_status.Foreground = Ui.Warning;
+                    m_install.Content = "Install...";
+                    m_remove.IsVisible = true;
+                }
+                else
+                {
+                    m_dot.Fill = Ui.Idle;
+                    m_status.Text = "Not installed";
+                    m_status.Foreground = Ui.Idle;
+                    m_install.Content = "Install...";
+                    m_remove.IsVisible = false;
+                }
+            }
+
+            public void SetBusy(bool busy, bool canInstall)
+            {
+                m_install.IsEnabled = !busy && canInstall;
+                m_remove.IsEnabled = !busy && canInstall;
+            }
+        }
+
+        Control BuildMods()
+        {
+            StackPanel page = Page();
+            page.Children.Add(Ui.Text("Mods", "title"));
+            page.Children.Add(Spaced(Ui.Text("Open a mod page to download the archive, then choose the downloaded file here to extract and install it cleanly for OpenProStreet's runtime MODS loader without executing any third-party installers."), 8, 24));
+
+            m_modsFolder = Ui.Text("", "strong");
+            Button openFolder = Ui.Button("Open folder", false, OpenModsFolder);
+            Grid folderRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            folderRow.Children.Add(Ui.Stack(6, Ui.Micro("Target mods folder"), m_modsFolder));
+            openFolder.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(openFolder, 1);
+            folderRow.Children.Add(openFolder);
+            page.Children.Add(folderRow);
+
+            page.Children.Add(Spaced(Ui.Micro("Supported mods"), 28, 12));
+
+            m_modRows.Clear();
+            StackPanel listPanel = new StackPanel();
+            for (int i = 0; i < Mods.Catalog.Length; i++)
+            {
+                bool last = i == Mods.Catalog.Length - 1;
+                var row = new ModRow(Mods.Catalog[i], last, OpenModPage, InstallMod, RemoveMod);
+                m_modRows.Add(row);
+                listPanel.Children.Add(row);
+            }
+            Border listBorder = new Border { Child = listPanel };
+            listBorder.Classes.Add("list");
+            page.Children.Add(listBorder);
+
+            m_modsProgress = new ProgressBar { IsIndeterminate = true, IsVisible = false };
+            m_modsNote = Ui.Text("", "small");
+            page.Children.Add(Spaced(Ui.Stack(10, m_modsProgress, m_modsNote), 20, 0));
+            return page;
+        }
+
+        void RefreshMods()
+        {
+            string target = Mods.DefaultInstallDir(m_gameDir);
+            bool canInstall = !string.IsNullOrEmpty(target);
+            m_modsFolder.Text = canInstall ? target : "Set up or choose your game folder on Home / Install first";
+            foreach (ModRow row in m_modRows)
+                row.Update(Mods.StatusOf(row.Pack, m_gameDir), !m_busy && canInstall);
+        }
+
+        void OpenModPage(ModPack pack) => OpenExternal(pack.Url);
+
+        async void OpenModsFolder()
+        {
+            string dir = Mods.DefaultInstallDir(m_gameDir);
+            if (string.IsNullOrEmpty(dir))
+            {
+                await Dialog.Show(this, "No mods folder yet", "Choose or install Need for Speed: ProStreet first so the launcher knows where to place MODS.");
+                return;
+            }
+            try
+            {
+                Directory.CreateDirectory(dir);
+                OpenExternal(dir);
+            }
+            catch (Exception e)
+            {
+                await Dialog.Show(this, "Couldn't open folder", e.Message);
+            }
+        }
+
+        async void OpenExternal(string target)
+        {
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true });
+                }
+                else
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo("xdg-open") { UseShellExecute = false };
+                    psi.ArgumentList.Add(target);
+                    System.Diagnostics.Process.Start(psi);
+                }
+            }
+            catch (Exception e)
+            {
+                await Dialog.Show(this, "Couldn't open link", e.Message);
+            }
+        }
+
+        async Task InstallMod(ModPack pack)
+        {
+            if (m_busy) return;
+            string targetDir = Mods.DefaultInstallDir(m_gameDir);
+            if (string.IsNullOrEmpty(targetDir))
+            {
+                await Dialog.Show(this, "No mods folder yet", "Choose or install the game first before installing mods.");
+                return;
+            }
+
+            string archive = await PickFile(pack.Name + " archive", "*.zip", "*.rar", "*.7z", "*.ZIP", "*.RAR", "*.7Z");
+            if (archive == null) return;
+
+            m_busy = true;
+            foreach (ModRow row in m_modRows) row.SetBusy(true, false);
+            m_modsProgress.IsVisible = true;
+            m_modsNote.Foreground = Ui.Idle;
+            m_modsNote.Text = "Preparing " + pack.Name + "...";
+
+            try
+            {
+                await Task.Run(() => Mods.Install(pack, archive, targetDir, msg =>
+                    Dispatcher.UIThread.Post(() => m_modsNote.Text = msg)));
+                m_modsNote.Foreground = Ui.Success;
+                m_modsNote.Text = pack.Name + " installed cleanly into " + targetDir + ".";
+            }
+            catch (ModLinkException ex)
+            {
+                m_modsNote.Foreground = Ui.Warning;
+                m_modsNote.Text = "Archive contains an external download link.";
+                if (await Dialog.Ask(this, "Download full archive first", ex.Message + "\n\n" + ex.Url, "Open link", "Cancel"))
+                    OpenExternal(ex.Url);
+            }
+            catch (Exception e)
+            {
+                m_modsNote.Foreground = Ui.Danger;
+                m_modsNote.Text = "Failed: " + e.Message;
+                await Dialog.Show(this, "Couldn't install " + pack.Name, e.Message);
+            }
+            finally
+            {
+                m_busy = false;
+                m_modsProgress.IsVisible = false;
+                RefreshMods();
+            }
+        }
+
+        async Task RemoveMod(ModPack pack)
+        {
+            if (m_busy) return;
+            if (!await Dialog.Ask(this, "Remove " + pack.Name, "Delete the extracted " + pack.Name + " files from OpenProStreet's MODS folder? Vanilla game files stay untouched.", "Remove", "Cancel"))
+                return;
+
+            m_busy = true;
+            foreach (ModRow row in m_modRows) row.SetBusy(true, false);
+            m_modsProgress.IsVisible = true;
+            m_modsNote.Foreground = Ui.Idle;
+            m_modsNote.Text = "Removing " + pack.Name + "...";
+            try
+            {
+                await Task.Run(() => Mods.Remove(pack, m_gameDir));
+                m_modsNote.Foreground = Ui.Success;
+                m_modsNote.Text = pack.Name + " removed.";
+            }
+            catch (Exception e)
+            {
+                m_modsNote.Foreground = Ui.Danger;
+                m_modsNote.Text = "Failed: " + e.Message;
+                await Dialog.Show(this, "Couldn't remove " + pack.Name, e.Message);
+            }
+            finally
+            {
+                m_busy = false;
+                m_modsProgress.IsVisible = false;
+                RefreshMods();
+            }
+        }
+
         // ---- Settings ----
 
         Control BuildSettings()
@@ -1668,7 +1940,7 @@ namespace OpenProStreetLauncher
         async Task SaveScreenshots(string dir)
         {
             Directory.CreateDirectory(dir);
-            foreach (var (name, page) in new[] { ("home", m_homePage), ("install", m_installPage), ("settings", m_settingsPage) })
+            foreach (var (name, page) in new[] { ("home", m_homePage), ("install", m_installPage), ("mods", m_modsPage), ("settings", m_settingsPage) })
             {
                 ShowPage(page);
                 await Task.Delay(400);

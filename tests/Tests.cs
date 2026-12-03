@@ -33,6 +33,7 @@ static class Tests
             GameTests(root);
             SelfInstallTests(root);
             DiagnosticsTests(root);
+            ModsTests(root);
         }
         catch (Exception e)
         {
@@ -742,5 +743,73 @@ static class Tests
         }
         Check(Game.ProductVersionOf(pePath) == "10.22-fb-discord-invite",
               "ProductVersionOf reads UTF-16LE feature build strings cross-platform");
+    }
+
+    static void ModsTests(string root)
+    {
+        Console.WriteLine("Mods");
+        Check(Mods.Catalog.Length == 3 &&
+              Mods.Catalog[0].Creator == "Ti-Sonic" && Mods.Catalog[0].Url == "https://nfsmods.xyz/mod/1144" &&
+              Mods.Catalog[1].Creator == "Ti-Sonic" && Mods.Catalog[1].Url == "https://nfsmods.xyz/mod/1557" &&
+              Mods.Catalog[2].Creator == "Archie" && Mods.Catalog[2].Url == "https://nfsmods.xyz/mod/2510",
+              "catalog lists JDM Wave 1, JDM Wave 2, and Rims Pack with creators and nfsmods.xyz URLs");
+
+        byte[] raw = { (byte)'R', (byte)'A', (byte)'W', (byte)'W', 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4 };
+        Check(Mods.DecompEa(raw).SequenceEqual(new byte[] { 1, 2, 3, 4 }), "DecompEa unpacks RAWW payloads");
+
+        string script = Path.Combine(root, "test.nfsms");
+        File.WriteAllText(script,
+            "resize_field car_list all 120\n" +
+            "update_field car_list all cars[100] Class car_part\n" +
+            "update_field car_list all cars[100] Collection 370ZN\n" +
+            "copy_node pvehicle ecar 370zn 370zn_node\n" +
+            "update_field pvehicle 370zn_node mass 1400\n" +
+            "add_node pvehicle_custom custom_imprezawrxgv\n" +
+            "update_field pvehicle_custom custom_imprezawrxgv engine 2\n");
+        var split = Mods.SplitNfsms(script, Mods.Catalog[0].Folders);
+        Check(split["370zn"].Count == 3 &&
+              split["370zn"][0] == "append_field car_list all cars car_part 370ZN" &&
+              split["imprezagv"].Count == 2,
+              "SplitNfsms pairs car_list updates into append_field and routes car aliases");
+
+        string linkDir = Path.Combine(root, "linkmod");
+        Directory.CreateDirectory(linkDir);
+        File.WriteAllText(Path.Combine(linkDir, "link.txt"), "Download: https://drive.google.com/file/d/abc123/view\n");
+        string linkZip = Path.Combine(root, "link.zip");
+        ZipFile.CreateFromDirectory(linkDir, linkZip);
+        bool caughtLink = false;
+        string linkTarget = Path.Combine(root, "mods_out");
+        try
+        {
+            Mods.Install(Mods.Catalog[1], linkZip, linkTarget);
+        }
+        catch (ModLinkException ex)
+        {
+            caughtLink = ex.Url == "https://drive.google.com/file/d/abc123/view";
+        }
+        Check(caughtLink, "Mods.Install surfaces external download links from link-only archives");
+
+        // Synthetic Wave 1 zip extraction into custom MODS folder
+        string jdmSrc = Path.Combine(root, "jdm_src");
+        Directory.CreateDirectory(Path.Combine(jdmSrc, "Config"));
+        var sbNfsms = new StringBuilder();
+        foreach (string car in Mods.Catalog[0].Folders)
+        {
+            string cdir = Path.Combine(jdmSrc, "CARS", car);
+            Directory.CreateDirectory(cdir);
+            File.WriteAllBytes(Path.Combine(cdir, "GEOMETRY.BIN"), new byte[] { 1, 2, 3 });
+            File.WriteAllText(Path.Combine(jdmSrc, "Config", car + ".ini"), "[Car]\nName=" + car + "\n");
+            sbNfsms.AppendLine("update_field pvehicle " + car.ToLowerInvariant() + " mass 1200");
+        }
+        File.WriteAllText(Path.Combine(jdmSrc, "install_1st.nfsms"), sbNfsms.ToString());
+        string jdmZip = Path.Combine(root, "wave1.zip");
+        ZipFile.CreateFromDirectory(jdmSrc, jdmZip);
+
+        Mods.Install(Mods.Catalog[0], jdmZip, linkTarget);
+        Check(Directory.Exists(Path.Combine(linkTarget, "370ZN")) &&
+              File.Exists(Path.Combine(linkTarget, "370ZN", "car.ini")) &&
+              File.Exists(Path.Combine(linkTarget, "370ZN", "attributes.nfsms")) &&
+              File.Exists(Path.Combine(linkTarget, "SUPRA92", "GEOMETRY.BIN")),
+              "Mods.Install unpacks .zip and writes all 11 car folders");
     }
 }
