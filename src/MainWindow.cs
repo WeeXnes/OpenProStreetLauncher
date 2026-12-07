@@ -38,12 +38,12 @@ namespace OpenProStreetLauncher
         StackPanel m_homeReady, m_homeEmpty;
 
         // Install
-        TextBox m_iso, m_patch, m_nocd;
-        TextBlock m_nocdNote, m_stepText, m_installNote;
+        TextBox m_iso, m_patch, m_nocd, m_extExe;
+        TextBlock m_nocdNote, m_stepText, m_installNote, m_extExeNote;
         ComboBox m_tool;
         ProgressBar m_progress;
         StackPanel m_stepLog;
-        Button m_installButton;
+        Button m_installButton, m_runExeButton;
 
         // Mods
         TextBlock m_modsFolder, m_modsNote;
@@ -902,6 +902,25 @@ namespace OpenProStreetLauncher
             m_stepLog = new StackPanel { Spacing = 6 };
             m_installNote = Ui.Text("", "small");
             page.Children.Add(Spaced(Ui.Stack(10, m_stepText, m_progress, m_stepLog, m_installNote), 24, 0));
+
+            page.Children.Add(Spaced(new Border { Height = 1, Background = Ui.Line }, 28, 28));
+            page.Children.Add(Ui.Text("Run an .exe in the prefix", "title"));
+            page.Children.Add(Spaced(Ui.Text("Launch a Windows tool such as a savegame editor or patcher inside the game's Proton prefix, using the Proton version selected above."), 8, 20));
+            m_extExe = PathBox();
+            m_extExeNote = Ui.Text("", "small");
+            page.Children.Add(Field("Program (.exe)", m_extExe, "Choose any Windows .exe to run inside the game's Proton prefix.", async () =>
+            {
+                string f = await PickFile("Windows program", "*.exe", "*.EXE");
+                if (f != null)
+                {
+                    m_extExe.Text = f;
+                    m_extExeNote.Text = "";
+                }
+            }));
+            m_runExeButton = Ui.Button("Run in prefix", false, async () => await RunExternalExe());
+            m_runExeButton.HorizontalAlignment = HorizontalAlignment.Right;
+            page.Children.Add(Spaced(m_runExeButton, 8, 0));
+            page.Children.Add(Spaced(m_extExeNote, 12, 0));
             return page;
         }
 
@@ -956,6 +975,7 @@ namespace OpenProStreetLauncher
             InstallPlan plan = new InstallPlan { IsoPath = m_iso.Text, PatchPath = string.IsNullOrEmpty(m_patch.Text) ? null : m_patch.Text, NoCdPath = m_nocd.Text, Tool = tool };
             m_busy = true;
             m_installButton.IsEnabled = false;
+            if (m_runExeButton != null) m_runExeButton.IsEnabled = false;
             m_stepLog.Children.Clear();
             m_installNote.Text = "";
             string current = null;
@@ -1003,6 +1023,65 @@ namespace OpenProStreetLauncher
             finally
             {
                 m_busy = false;
+                m_installButton.IsEnabled = true;
+                if (m_runExeButton != null) m_runExeButton.IsEnabled = true;
+            }
+        }
+
+        string ResolvePrefixDir()
+        {
+            if (!string.IsNullOrEmpty(m_gameDir))
+            {
+                string normalized = Path.GetFullPath(m_gameDir).Replace('\\', '/');
+                int idx = normalized.IndexOf("/pfx/drive_c", StringComparison.OrdinalIgnoreCase);
+                if (idx > 0)
+                {
+                    string detected = normalized.Substring(0, idx);
+                    if (Directory.Exists(detected)) return detected;
+                }
+            }
+            return LauncherSettings.PrefixDir;
+        }
+
+        async Task RunExternalExe()
+        {
+            if (m_busy) return;
+            List<ProtonTool> tools = m_tool.Tag as List<ProtonTool>;
+            ProtonTool tool = tools != null && m_tool.SelectedIndex >= 0 ? tools[m_tool.SelectedIndex] : null;
+            string prefix = ResolvePrefixDir();
+            string exe = m_extExe.Text;
+            string problem =
+                m_steam == null ? "Install Steam, start it once and sign in." :
+                tool == null ? "Install Proton in Steam first: search your library for \"Proton Experimental\"." :
+                string.IsNullOrEmpty(exe) || !File.Exists(exe) ? "Choose a Windows .exe file to run." :
+                !Directory.Exists(prefix) ? "No game prefix found yet. Install the game first." : null;
+            if (problem != null) { await Dialog.Show(this, "Not ready to run", problem); return; }
+
+            m_busy = true;
+            m_runExeButton.IsEnabled = false;
+            m_installButton.IsEnabled = false;
+            m_extExeNote.Foreground = Ui.Idle;
+            m_extExeNote.Text = "Running " + Path.GetFileName(exe) + " in " + prefix + "...";
+            try
+            {
+                int code = await Task.Run(() => Proton.RunAndWait(m_steam, tool, prefix, exe, null, Path.GetDirectoryName(exe)));
+                m_extExeNote.Text = code == 0
+                    ? Path.GetFileName(exe) + " finished."
+                    : code == 53
+                        ? Path.GetFileName(exe) + " exited with code 53 (missing Windows DLL, e.g. VB6/VC++ runtime)."
+                        : Path.GetFileName(exe) + " exited with code " + code + ".";
+                m_extExeNote.Foreground = code == 0 ? Ui.Success : Ui.Warning;
+                RefreshHome();
+            }
+            catch (Exception e)
+            {
+                m_extExeNote.Text = e.Message;
+                m_extExeNote.Foreground = Ui.Danger;
+            }
+            finally
+            {
+                m_busy = false;
+                m_runExeButton.IsEnabled = true;
                 m_installButton.IsEnabled = true;
             }
         }
