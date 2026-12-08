@@ -131,6 +131,9 @@ namespace OpenProStreetLauncher
         public bool AtmosphereEnabled = true;
         public string AtmosphereStart = "Day";   // Day, Dusk or Night
 
+        // Discord Rich Presence
+        public bool DiscordInvites = true;
+
         // Camera orbit with controller right stick.
         public bool RightStickOrbit = false;
         public bool OrbitBlockShift = true;
@@ -253,6 +256,7 @@ namespace OpenProStreetLauncher
             s.OverlaySettingsKey = GetKey(ini, "Overlay", "SettingsKey", s.OverlaySettingsKey);
             s.AtmosphereEnabled = ini.GetBool("Atmosphere", "Enabled", s.AtmosphereEnabled);
             s.AtmosphereStart = NormalizeAtmosphereStart(ini.Get("Atmosphere", "Start"));
+            s.DiscordInvites = ini.GetBool("Discord", "Invites", s.DiscordInvites);
             s.RightStickOrbit = ini.GetBool("Camera", "RightStickOrbit", s.RightStickOrbit);
             s.OrbitBlockShift = ini.GetBool("Camera", "OrbitBlockShift", s.OrbitBlockShift);
             s.OrbitInvertX = ini.GetBool("Camera", "OrbitInvertX", s.OrbitInvertX);
@@ -306,6 +310,7 @@ namespace OpenProStreetLauncher
             ini.Set("Overlay", "SettingsKey", string.IsNullOrWhiteSpace(OverlaySettingsKey) ? "F4" : OverlaySettingsKey.Trim());
             ini.SetBool("Atmosphere", "Enabled", AtmosphereEnabled);
             ini.Set("Atmosphere", "Start", NormalizeAtmosphereStart(AtmosphereStart));
+            ini.SetBool("Discord", "Invites", DiscordInvites);
             ini.SetBool("Camera", "RightStickOrbit", RightStickOrbit);
             ini.SetBool("Camera", "OrbitBlockShift", OrbitBlockShift);
             ini.SetBool("Camera", "OrbitInvertX", OrbitInvertX);

@@ -67,6 +67,7 @@ namespace OpenProStreetLauncher
         CheckBox m_atmosphere;
         ComboBox m_atmosphereStart;
         StackPanel m_atmosphereOptions;
+        CheckBox m_discordInvites;
         CheckBox m_rightStickOrbit, m_orbitBlockShift, m_orbitInvertX, m_orbitInvertY;
         Slider m_orbitDeadzone, m_orbitSnapTime, m_orbitBackTime;
         StackPanel m_cameraOptions;
@@ -1395,6 +1396,7 @@ namespace OpenProStreetLauncher
             m_uncap = new CheckBox { Content = "Uncap the frame rate in races (otherwise the game limits them to 30 fps)" };
             page.Children.Add(Section("Display", m_borderless, m_vibration, m_uncap, m_console));
             page.Children.Add(BuildOverlaySection());
+            page.Children.Add(BuildDiscordSection());
             page.Children.Add(BuildAtmosphereSection());
             page.Children.Add(BuildCameraSection());
             page.Children.Add(Section("Advanced", m_verbose, m_colour, m_dumpEvents));
@@ -1640,6 +1642,14 @@ namespace OpenProStreetLauncher
             m_overlayOptions.Margin = new Thickness(28, 4, 0, 0);
             m_overlay.IsCheckedChanged += (s, e) => m_overlayOptions.IsVisible = m_overlay.IsChecked == true;
             return Section("Overlay", m_overlay, m_overlayOptions);
+        }
+
+        Control BuildDiscordSection()
+        {
+            m_discordInvites = new CheckBox { Content = "Allow Discord Rich Presence invites (Join / Ask to Join)" };
+            TextBlock desc = Ui.Text("Lets friends join your Race Day or ask to join from Discord. Turn off to keep Discord status view-only.", "small");
+            desc.TextWrapping = TextWrapping.Wrap;
+            return Section("Discord", m_discordInvites, desc);
         }
 
         Control BuildAtmosphereSection()
@@ -1896,6 +1906,7 @@ namespace OpenProStreetLauncher
             SelectComboValue(m_overlayScoreboardKey, s.OverlayScoreboardKey, OverlayHotkeys);
             SelectComboValue(m_overlaySettingsKey, s.OverlaySettingsKey, OverlayHotkeys);
             m_overlayOptions.IsVisible = s.Overlay;
+            m_discordInvites.IsChecked = s.DiscordInvites;
             m_atmosphere.IsChecked = s.AtmosphereEnabled;
             SelectComboValue(m_atmosphereStart, s.AtmosphereStart, AtmosphereLooks);
             m_atmosphereOptions.IsVisible = s.AtmosphereEnabled;
@@ -1963,6 +1974,7 @@ namespace OpenProStreetLauncher
             s.OverlayToggleKey = SelectedComboValue(m_overlayToggleKey, "F3");
             s.OverlayScoreboardKey = SelectedComboValue(m_overlayScoreboardKey, "Tab");
             s.OverlaySettingsKey = SelectedComboValue(m_overlaySettingsKey, "F4");
+            s.DiscordInvites = m_discordInvites.IsChecked == true;
             s.AtmosphereEnabled = m_atmosphere.IsChecked == true;
             s.AtmosphereStart = SelectedComboValue(m_atmosphereStart, "Day");
             s.RightStickOrbit = m_rightStickOrbit.IsChecked == true;
