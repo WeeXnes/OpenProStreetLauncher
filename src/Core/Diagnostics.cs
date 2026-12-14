@@ -1,9 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace OpenProStreetLauncher
 {
@@ -21,11 +25,18 @@ namespace OpenProStreetLauncher
         public List<string> Entries { get; }
     }
 
-    // Collects redacted configs, logs, and crash/race telemetry into a single shareable zip archive
-    // without ever exporting account passwords or identity.key.
+    // Collects everything needed to fix a problem on someone else's machine into one shareable zip:
+    // a summary with automatic findings, every config (passwords redacted), an inventory of the game
+    // folder with versions and hashes, the client's log and crash reports, the launcher's record of
+    // how the game exited, and on Windows the system's own crash records (Event Log, WER, dumps).
+    // Account passwords, tokens and identity.key are never included.
     static class Diagnostics
     {
         const long MaxEntryBytes = 8L * 1024 * 1024;
+        const long MaxDumpBytes = 24L * 1024 * 1024;
+        const int MaxInventoryFiles = 600;
+        public const string LaunchLogName = "launches.log";
+        const int MaxLaunchLogLines = 200;
 
         public static string DefaultFileName()
         {
@@ -42,8 +53,19 @@ namespace OpenProStreetLauncher
             return false;
         }
 
+        static bool IsDump(string name) =>
+            name.EndsWith(".dmp", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".mdmp", StringComparison.OrdinalIgnoreCase);
+
         // Keeps all settings intact while masking [Account] Password=... regardless of casing or comments.
-        public static string RedactClientIni(string rawText)
+        public static string RedactClientIni(string rawText) => RedactIni(rawText, (section, key) =>
+            string.Equals(section, "Account", StringComparison.OrdinalIgnoreCase) && string.Equals(key, "Password", StringComparison.OrdinalIgnoreCase));
+
+        // For other plugins' configs: masks any value whose key names a password, token or secret.
+        public static string RedactAnyIni(string rawText) => RedactIni(rawText, (section, key) =>
+            Regex.IsMatch(key, "password|passwd|token|secret|apikey|api_key", RegexOptions.IgnoreCase) ||
+            (string.Equals(section, "Account", StringComparison.OrdinalIgnoreCase) && string.Equals(key, "Password", StringComparison.OrdinalIgnoreCase)));
+
+        static string RedactIni(string rawText, Func<string, string, bool> sensitive)
         {
             if (string.IsNullOrEmpty(rawText)) return "";
             string newline = rawText.Contains("\r\n") ? "\r\n" : "\n";
@@ -51,7 +73,7 @@ namespace OpenProStreetLauncher
             bool trailingNewline = rawText.EndsWith("\n");
             int count = trailingNewline && lines.Length > 0 && lines[^1].Length == 0 ? lines.Length - 1 : lines.Length;
             StringBuilder sb = new StringBuilder(rawText.Length);
-            bool inAccount = false;
+            string section = "";
 
             for (int i = 0; i < count; i++)
             {
@@ -59,13 +81,12 @@ namespace OpenProStreetLauncher
                 string trimmed = line.Trim();
                 if (trimmed.StartsWith('[') && trimmed.Contains(']'))
                 {
-                    string section = trimmed.Substring(1, trimmed.IndexOf(']') - 1).Trim();
-                    inAccount = string.Equals(section, "Account", StringComparison.OrdinalIgnoreCase);
+                    section = trimmed.Substring(1, trimmed.IndexOf(']') - 1).Trim();
                 }
-                else if (inAccount && !trimmed.StartsWith(';') && !trimmed.StartsWith('#'))
+                else if (!trimmed.StartsWith(';') && !trimmed.StartsWith('#'))
                 {
                     int eq = line.IndexOf('=');
-                    if (eq > 0 && string.Equals(line.Substring(0, eq).Trim(), "Password", StringComparison.OrdinalIgnoreCase))
+                    if (eq > 0 && sensitive(section, line.Substring(0, eq).Trim()))
                     {
                         string val = line.Substring(eq + 1).Trim();
                         line = line.Substring(0, eq + 1) + (val.Length > 0 ? "<redacted>" : "");
@@ -77,6 +98,51 @@ namespace OpenProStreetLauncher
             return sb.ToString();
         }
 
+        // ---- Launch history: how the game ended each time the launcher started it ----
+
+        public static string ExitCodeName(int code)
+        {
+            switch (unchecked((uint)code))
+            {
+                case 0: return "normal exit";
+                case 1: return "exit code 1";
+                case 0xC0000005: return "crash: ACCESS_VIOLATION";
+                case 0xC0000409: return "crash: STACK_BUFFER_OVERRUN / fail fast";
+                case 0xC00000FD: return "crash: STACK_OVERFLOW";
+                case 0xC0000374: return "crash: HEAP_CORRUPTION";
+                case 0xC000001D: return "crash: ILLEGAL_INSTRUCTION";
+                case 0xC0000094: return "crash: INT_DIVIDE_BY_ZERO";
+                case 0xC0000135: return "failed to start: a DLL is missing (DLL_NOT_FOUND)";
+                case 0xC0000139: return "failed to start: ENTRYPOINT_NOT_FOUND";
+                case 0xC0000142: return "failed to start: DLL_INIT_FAILED";
+                case 0xC000007B: return "failed to start: INVALID_IMAGE_FORMAT (32/64-bit DLL mix-up)";
+                case 0x80000003: return "crash: BREAKPOINT";
+                case 0xE06D7363: return "crash: unhandled C++ exception";
+                case 0x40010004: return "killed (DBG_TERMINATE_PROCESS)";
+                case 0xC000013A: return "closed by Ctrl+C / console close";
+                default:
+                    return (unchecked((uint)code) & 0xC0000000) == 0xC0000000 ? "crash: NTSTATUS error" : "exit code " + code;
+            }
+        }
+
+        public static bool IsCrashExit(int code) => (unchecked((uint)code) & 0xC0000000) == 0xC0000000 || unchecked((uint)code) == 0x80000003 || unchecked((uint)code) == 0xE06D7363;
+
+        public static void RecordGameExit(string dataDir, DateTime started, DateTime ended, int exitCode, string how)
+        {
+            try
+            {
+                Directory.CreateDirectory(dataDir);
+                string path = Path.Combine(dataDir, LaunchLogName);
+                List<string> lines = File.Exists(path) ? File.ReadAllLines(path).ToList() : new List<string>();
+                lines.Add($"{started:yyyy-MM-dd HH:mm:ss}  ran {(ended - started).TotalSeconds,7:0.0}s  exit 0x{unchecked((uint)exitCode):X8}  {ExitCodeName(exitCode)}  ({how})");
+                if (lines.Count > MaxLaunchLogLines) lines = lines.Skip(lines.Count - MaxLaunchLogLines).ToList();
+                File.WriteAllLines(path, lines);
+            }
+            catch (Exception) { }
+        }
+
+        // ---- The bundle ----
+
         public static DiagnosticsResult CreateBundle(string gameDir, string destinationZipPath, IEnumerable<string> extraAppDataDirs = null)
         {
             if (string.IsNullOrWhiteSpace(destinationZipPath))
@@ -86,6 +152,7 @@ namespace OpenProStreetLauncher
             if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
 
             List<string> entries = new List<string>();
+            List<string> problems = new List<string>(); // what went wrong while collecting, so gaps aren't mistaken for absence
             long totalBytes = 0;
 
             string tempZip = destinationZipPath + ".tmp";
@@ -98,6 +165,7 @@ namespace OpenProStreetLauncher
                 {
                     void AddTextEntry(string entryName, string content)
                     {
+                        if (entries.Contains(entryName)) return;
                         byte[] data = Encoding.UTF8.GetBytes(content ?? "");
                         ZipArchiveEntry entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);
                         using Stream s = entry.Open();
@@ -109,13 +177,20 @@ namespace OpenProStreetLauncher
                     void AddFileEntry(string entryName, string sourcePath)
                     {
                         if (string.IsNullOrEmpty(sourcePath) || !File.Exists(sourcePath) || IsSensitiveFile(sourcePath)) return;
+                        if (entries.Contains(entryName)) return;
                         try
                         {
-                            using FileStream src = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                            using FileStream src = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                             long len = src.Length;
+                            // A cut dump can't be opened, so a dump is whole or left out.
+                            if (IsDump(sourcePath) && len > MaxDumpBytes)
+                            {
+                                problems.Add($"skipped {sourcePath}: {len / (1024 * 1024)} MB dump is over the limit");
+                                return;
+                            }
                             ZipArchiveEntry entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);
                             using Stream dst = entry.Open();
-                            if (len <= MaxEntryBytes)
+                            if (len <= MaxEntryBytes || IsDump(sourcePath))
                             {
                                 src.CopyTo(dst);
                                 totalBytes += len;
@@ -131,38 +206,79 @@ namespace OpenProStreetLauncher
                             }
                             entries.Add(entryName);
                         }
-                        catch (Exception) { }
+                        catch (Exception e) { problems.Add($"couldn't read {sourcePath}: {e.Message}"); }
                     }
 
-                    AddTextEntry("summary.txt", BuildSummary(gameDir));
-
-                    if (!string.IsNullOrEmpty(gameDir) && Directory.Exists(gameDir))
+                    void Try(string what, Action action)
                     {
-                        string clientIni = Game.FindFile(Game.ScriptsDir(gameDir), Game.ClientIni);
+                        try { action(); }
+                        catch (Exception e) { problems.Add(what + ": " + e.Message); }
+                    }
+
+                    List<string> appDataDirs = FindAppDataDirs(extraAppDataDirs).ToList();
+                    bool haveGame = !string.IsNullOrEmpty(gameDir) && Directory.Exists(gameDir);
+
+                    AddTextEntry("summary.txt", BuildSummary(gameDir, appDataDirs));
+
+                    if (haveGame)
+                    {
+                        string scripts = Game.ScriptsDir(gameDir);
+                        string clientIni = Game.FindFile(scripts, Game.ClientIni);
                         if (clientIni != null && File.Exists(clientIni))
-                        {
-                            try
-                            {
-                                AddTextEntry("config/" + Path.GetFileName(clientIni), RedactClientIni(File.ReadAllText(clientIni)));
-                            }
-                            catch (Exception) { }
-                        }
+                            Try("client ini", () => AddTextEntry("config/" + Path.GetFileName(clientIni), RedactClientIni(File.ReadAllText(clientIni))));
 
                         string multifixIni = ConsoleWindow.IniPath(gameDir);
                         if (multifixIni != null) AddFileEntry("config/" + Path.GetFileName(multifixIni), multifixIni);
 
-                        CollectLogs(gameDir, "game", AddFileEntry, entries);
-                        string scripts = Game.ScriptsDir(gameDir);
-                        if (Directory.Exists(scripts)) CollectLogs(scripts, "scripts", AddFileEntry, entries);
+                        // Every other plugin's config too: a third-party plugin is a common cause.
+                        foreach ((string dir, string prefix) in new[] { (scripts, "config/"), (gameDir, "config/game/") })
+                        {
+                            if (!Directory.Exists(dir)) continue;
+                            Try("ini files in " + dir, () =>
+                            {
+                                foreach (string ini in Directory.GetFiles(dir, "*.ini"))
+                                {
+                                    string name = Path.GetFileName(ini);
+                                    if (IsSensitiveFile(name) || entries.Contains("config/" + name)) continue;
+                                    if (new FileInfo(ini).Length > MaxEntryBytes) continue;
+                                    AddTextEntry(prefix + name, RedactAnyIni(File.ReadAllText(ini)));
+                                }
+                            });
+                        }
+
+                        Try("file inventory", () => AddTextEntry("files.txt", BuildInventory(gameDir)));
+
+                        CollectLogs(gameDir, "game", AddFileEntry);
+                        if (Directory.Exists(scripts)) CollectLogs(scripts, "scripts", AddFileEntry);
                     }
 
                     int appIdx = 0;
-                    foreach (string dir in FindAppDataDirs(extraAppDataDirs))
+                    foreach (string dir in appDataDirs)
                     {
                         string prefix = appIdx == 0 ? "appdata" : $"appdata-{appIdx}";
-                        CollectAppDataFiles(dir, prefix, AddFileEntry, entries);
+                        CollectAppDataFiles(dir, prefix, AddFileEntry);
+                        CollectNewest(Path.Combine(dir, "crashes"), "crash-*.txt", 8, prefix + "/crashes", AddFileEntry);
+                        CollectNewest(Path.Combine(dir, "crashes"), "crash-*.dmp", 2, prefix + "/crashes", AddFileEntry);
                         appIdx++;
                     }
+
+                    Try("system info", () => AddTextEntry("system.txt", BuildSystemInfo(gameDir)));
+
+                    if (OperatingSystem.IsWindows())
+                    {
+                        Try("Windows Event Log", () => AddTextEntry("windows/events.txt", QueryCrashEvents()));
+                        Try("Windows Error Reporting", () => CollectWer(AddFileEntry));
+                        string crashDumps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CrashDumps");
+                        CollectNewest(crashDumps, "nfs.exe*.dmp", 1, "windows/crashdumps", AddFileEntry);
+                        if (haveGame) Try("VirtualStore", () => CollectVirtualStore(gameDir, AddTextEntry));
+                    }
+                    else
+                    {
+                        // PROTON_LOG=1 writes steam-<appid>.log to the home folder.
+                        CollectNewest(LauncherSettings.Home, "steam-*.log", 2, "proton", AddFileEntry);
+                    }
+
+                    if (problems.Count > 0) AddTextEntry("collection-problems.txt", string.Join(Environment.NewLine, problems) + Environment.NewLine);
                 }
 
                 File.Move(tempZip, destinationZipPath, true);
@@ -176,7 +292,7 @@ namespace OpenProStreetLauncher
             return new DiagnosticsResult(entries.Count, totalBytes, entries);
         }
 
-        static void CollectLogs(string dir, string archivePrefix, Action<string, string> addFile, List<string> seenEntries)
+        static void CollectLogs(string dir, string archivePrefix, Action<string, string> addFile)
         {
             string[] files;
             try { files = Directory.GetFiles(dir); }
@@ -186,16 +302,13 @@ namespace OpenProStreetLauncher
             {
                 string name = Path.GetFileName(file);
                 if (IsSensitiveFile(name)) continue;
-                bool isLog = name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) ||
-                             name.EndsWith(".dmp", StringComparison.OrdinalIgnoreCase) ||
-                             name.EndsWith(".mdmp", StringComparison.OrdinalIgnoreCase);
+                bool isLog = name.EndsWith(".log", StringComparison.OrdinalIgnoreCase) || IsDump(name);
                 if (!isLog) continue;
-                string target = archivePrefix + "/" + name;
-                if (!seenEntries.Contains(target)) addFile(target, file);
+                addFile(archivePrefix + "/" + name, file);
             }
         }
 
-        static void CollectAppDataFiles(string dir, string archivePrefix, Action<string, string> addFile, List<string> seenEntries)
+        static void CollectAppDataFiles(string dir, string archivePrefix, Action<string, string> addFile)
         {
             string[] files;
             try { files = Directory.GetFiles(dir, "*", SearchOption.TopDirectoryOnly); }
@@ -206,9 +319,20 @@ namespace OpenProStreetLauncher
                 string name = Path.GetFileName(file);
                 if (IsSensitiveFile(name)) continue;
                 if (string.Equals(name, "event_catalog.json", StringComparison.OrdinalIgnoreCase)) continue;
-                string target = archivePrefix + "/" + name;
-                if (!seenEntries.Contains(target)) addFile(target, file);
+                if (name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) continue;
+                addFile(archivePrefix + "/" + name, file);
             }
+        }
+
+        static void CollectNewest(string dir, string pattern, int count, string archivePrefix, Action<string, string> addFile)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+                foreach (FileInfo f in new DirectoryInfo(dir).GetFiles(pattern).OrderByDescending(f => f.LastWriteTimeUtc).Take(count))
+                    addFile(archivePrefix + "/" + f.Name, f.FullName);
+            }
+            catch (Exception) { }
         }
 
         static IEnumerable<string> FindAppDataDirs(IEnumerable<string> extraDirs)
@@ -252,13 +376,16 @@ namespace OpenProStreetLauncher
             return results;
         }
 
-        static string BuildSummary(string gameDir)
+        // ---- Summary and findings ----
+
+        static string BuildSummary(string gameDir, List<string> appDataDirs)
         {
             StringBuilder sb = new StringBuilder();
             Version launcherVer = typeof(Diagnostics).Assembly.GetName().Version;
             sb.AppendLine("OpenProStreet Diagnostics Summary");
             sb.AppendLine("Generated (UTC): " + DateTime.UtcNow.ToString("O"));
             sb.AppendLine("Launcher Version: " + (launcherVer != null ? launcherVer.ToString() : "unknown"));
+            sb.AppendLine("Launcher Client Branch: " + SafeGet(() => LauncherSettings.ClientBranch));
             sb.AppendLine("OS: " + RuntimeInformation.OSDescription);
             sb.AppendLine("Arch: " + RuntimeInformation.OSArchitecture);
             sb.AppendLine("Game Dir: " + (string.IsNullOrEmpty(gameDir) ? "(not set)" : gameDir));
@@ -276,14 +403,15 @@ namespace OpenProStreetLauncher
 
                 string scripts = Game.ScriptsDir(gameDir);
                 string clientAsi = Game.FindFile(scripts, Game.ClientAsi);
-                sb.AppendLine("Client ASI: " + (clientAsi != null ? (Game.FileVersionOf(clientAsi)?.ToString() ?? "present") : "(missing)"));
+                sb.AppendLine("Client ASI: " + (clientAsi != null ? (Game.ProductVersionOf(clientAsi) ?? Game.FileVersionOf(clientAsi)?.ToString() ?? "present") : "(missing)"));
+                sb.AppendLine("Client INI: " + (Game.FindFile(scripts, Game.ClientIni) != null ? "present" : "(missing: the client runs on defaults)"));
+                string loader = Game.FindFile(gameDir, Game.Loader);
+                sb.AppendLine("dinput8.dll: " + (loader != null ? (Game.ProductVersionOf(loader) ?? "present, no version") : "(missing)"));
                 if (Directory.Exists(scripts))
                 {
                     try
                     {
-                        List<string> plugins = new List<string>();
-                        foreach (string file in Directory.GetFiles(scripts, "*.asi"))
-                            plugins.Add(Path.GetFileName(file));
+                        List<string> plugins = Directory.GetFiles(scripts, "*.asi").Select(Path.GetFileName).ToList();
                         plugins.Sort(StringComparer.OrdinalIgnoreCase);
                         sb.AppendLine("Scripts ASIs: " + (plugins.Count > 0 ? string.Join(", ", plugins) : "(none)"));
                     }
@@ -291,7 +419,366 @@ namespace OpenProStreetLauncher
                 }
             }
 
+            // How the game ended the last few times the launcher started it.
+            foreach (string dir in appDataDirs)
+            {
+                string launches = Path.Combine(dir, LaunchLogName);
+                if (!File.Exists(launches)) continue;
+                string[] last = SafeGet(() => File.ReadAllLines(launches).TakeLast(5).ToArray()) ?? Array.Empty<string>();
+                if (last.Length == 0) continue;
+                sb.AppendLine();
+                sb.AppendLine("Last game launches:");
+                foreach (string l in last) sb.AppendLine("  " + l);
+                break;
+            }
+
+            // The newest client crash report's headline, so the cause is on the first page.
+            FileInfo newestCrash = appDataDirs
+                .Select(d => Path.Combine(d, "crashes"))
+                .Where(Directory.Exists)
+                .SelectMany(d => SafeGet(() => new DirectoryInfo(d).GetFiles("crash-*.txt")) ?? Array.Empty<FileInfo>())
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .FirstOrDefault();
+            if (newestCrash != null)
+            {
+                sb.AppendLine();
+                sb.AppendLine($"Newest client crash report: {newestCrash.Name} ({newestCrash.LastWriteTime:yyyy-MM-dd HH:mm})");
+                foreach (string l in (SafeGet(() => File.ReadLines(newestCrash.FullName).Take(9).ToArray()) ?? Array.Empty<string>()).Skip(1))
+                    sb.AppendLine("  " + l);
+            }
+
+            List<string> findings = Findings(gameDir, appDataDirs);
+            sb.AppendLine();
+            sb.AppendLine("Findings:");
+            if (findings.Count == 0) sb.AppendLine("  (nothing unusual detected)");
+            foreach (string f in findings) sb.AppendLine("  - " + f);
+
             return sb.ToString();
+        }
+
+        // Things known to break the game, checked automatically.
+        internal static List<string> Findings(string gameDir, IEnumerable<string> appDataDirs)
+        {
+            List<string> found = new List<string>();
+            bool haveGame = !string.IsNullOrEmpty(gameDir) && Directory.Exists(gameDir);
+            if (!haveGame)
+            {
+                found.Add("No game folder is set.");
+                return found;
+            }
+
+            string scripts = Game.ScriptsDir(gameDir);
+            string exe = Game.ExePath(gameDir);
+            if (exe == null) found.Add("nfs.exe is missing.");
+            else if (!Game.IsSupportedExe(exe)) found.Add("nfs.exe is not the unpacked v1.1 the client needs.");
+            if (Game.FindFile(gameDir, Game.Loader) == null) found.Add("dinput8.dll (Ultimate ASI Loader) is missing, so no plugin loads.");
+            if (Game.FindFile(scripts, Game.ClientAsi) == null) found.Add("OpenProStreetClient.asi is missing from scripts.");
+            if (Game.FindFile(scripts, Game.DiscordSdk) == null && Game.FindFile(gameDir, Game.DiscordSdk) == null)
+                found.Add("discord_game_sdk.dll is missing next to the client.");
+            if (Game.FindFile(scripts, Game.ClientIni) == null) found.Add("OpenProStreetClient.ini doesn't exist: the client runs on defaults (never saved in launcher Settings).");
+
+            try
+            {
+                string[] rootAsis = Directory.GetFiles(gameDir, "*.asi");
+                if (rootAsis.Length > 0) found.Add("ASI plugins in the game folder itself (also loaded): " + string.Join(", ", rootAsis.Select(Path.GetFileName)));
+                if (Directory.Exists(scripts))
+                {
+                    string[] known = { Game.ClientAsi, Game.MultiFixAsi, Game.XtendedInputAsi, Game.HdReflectionsAsi };
+                    string[] extra = Directory.GetFiles(scripts, "*.asi").Select(Path.GetFileName)
+                        .Where(n => !known.Contains(n, StringComparer.OrdinalIgnoreCase)).ToArray();
+                    if (extra.Length > 0) found.Add("Third-party ASI plugins in scripts: " + string.Join(", ", extra));
+                    string[] duplicates = Directory.GetFiles(scripts, "*", SearchOption.AllDirectories)
+                        .Select(Path.GetFileName)
+                        .Where(n => n.StartsWith("OpenProStreetClient", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".asi", StringComparison.OrdinalIgnoreCase))
+                        .ToArray();
+                    if (duplicates.Length > 1) found.Add("More than one OpenProStreetClient*.asi: " + string.Join(", ", duplicates));
+                }
+                string[] hooks = { "d3d9.dll", "d3d8.dll", "dsound.dll", "winmm.dll", "version.dll", "dxgi.dll", "xinput1_3.dll", "binkw32.dll.bak", "vorbisFile.dll" };
+                string[] present = hooks.Where(h => Game.FindFile(gameDir, h) != null).ToArray();
+                if (present.Length > 0) found.Add("DLLs in the game folder that load into the game: " + string.Join(", ", present));
+            }
+            catch (Exception) { }
+
+            if (OperatingSystem.IsWindows())
+            {
+                string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+                string programFiles64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                if ((!string.IsNullOrEmpty(programFiles) && gameDir.StartsWith(programFiles, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrEmpty(programFiles64) && gameDir.StartsWith(programFiles64, StringComparison.OrdinalIgnoreCase)))
+                    found.Add("The game is under Program Files: writes may go to VirtualStore instead (see windows/virtualstore).");
+                foreach (string layer in CompatLayers())
+                    found.Add("Windows compatibility settings on nfs.exe: " + layer);
+            }
+
+            foreach (string dir in appDataDirs)
+            {
+                string launches = Path.Combine(dir, LaunchLogName);
+                if (!File.Exists(launches)) continue;
+                int crashes = (SafeGet(() => File.ReadAllLines(launches).TakeLast(10).ToArray()) ?? Array.Empty<string>()).Count(l => l.Contains("crash:") || l.Contains("failed to start"));
+                if (crashes > 0) found.Add($"{crashes} of the last game launches ended in a crash (see {LaunchLogName}).");
+            }
+
+            return found;
+        }
+
+        static IEnumerable<string> CompatLayers()
+        {
+            List<string> layers = new List<string>();
+            if (!OperatingSystem.IsWindows()) return layers;
+            const string key = @"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
+            foreach (Microsoft.Win32.RegistryKey root in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+            {
+                try
+                {
+                    using Microsoft.Win32.RegistryKey k = root.OpenSubKey(key);
+                    if (k == null) continue;
+                    foreach (string name in k.GetValueNames())
+                    {
+                        if (!name.EndsWith(Game.ExeName, StringComparison.OrdinalIgnoreCase) &&
+                            !name.EndsWith("autorun.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                        layers.Add($"{(root == Microsoft.Win32.Registry.CurrentUser ? "HKCU" : "HKLM")} {name} = {k.GetValue(name)}");
+                    }
+                }
+                catch (Exception) { }
+            }
+            return layers;
+        }
+
+        // ---- Game folder inventory ----
+
+        static readonly string[] BinaryExtensions = { ".exe", ".dll", ".asi" };
+
+        static string BuildInventory(string gameDir)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("Game folder inventory: " + gameDir);
+            sb.AppendLine("Binaries list file version, product version and SHA-256.");
+            sb.AppendLine();
+            int count = 0;
+
+            void Describe(string file, string relative)
+            {
+                if (count >= MaxInventoryFiles) return;
+                count++;
+                FileInfo info = new FileInfo(file);
+                StringBuilder line = new StringBuilder();
+                line.Append($"{relative,-60} {info.Length,12:N0}  {info.LastWriteTime:yyyy-MM-dd HH:mm}");
+                if (BinaryExtensions.Contains(info.Extension, StringComparer.OrdinalIgnoreCase) && info.Length < 256L * 1024 * 1024)
+                {
+                    Version fv = Game.FileVersionOf(file);
+                    string pv = Game.ProductVersionOf(file);
+                    if (fv != null) line.Append("  fv=" + fv);
+                    if (pv != null) line.Append("  pv=" + pv);
+                    line.Append("  sha256=" + Sha256(file));
+                }
+                sb.AppendLine(line.ToString());
+            }
+
+            sb.AppendLine("[game folder]");
+            foreach (string f in Directory.GetFiles(gameDir).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                Describe(f, Path.GetFileName(f));
+            sb.AppendLine();
+            sb.AppendLine("[subfolders]");
+            foreach (string d in Directory.GetDirectories(gameDir).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+                sb.AppendLine(Path.GetFileName(d) + "/");
+
+            string scripts = Game.ScriptsDir(gameDir);
+            if (Directory.Exists(scripts))
+            {
+                sb.AppendLine();
+                sb.AppendLine("[scripts, recursive]");
+                foreach (string f in Directory.GetFiles(scripts, "*", SearchOption.AllDirectories)
+                             .Where(f => !f.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) // texture packs: thousands of files
+                             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                    Describe(f, Path.GetRelativePath(gameDir, f));
+                int textures = SafeGet(() => Directory.GetFiles(scripts, "*.dds", SearchOption.AllDirectories).Length);
+                if (textures > 0) sb.AppendLine($"({textures} .dds texture files not listed)");
+            }
+
+            foreach (string sub in new[] { "MODS", "plugins", "update" })
+            {
+                string dir = Path.Combine(gameDir, sub);
+                if (!Directory.Exists(dir)) continue;
+                sb.AppendLine();
+                sb.AppendLine($"[{sub}, top level]");
+                foreach (string f in Directory.GetFiles(dir).OrderBy(f => f, StringComparer.OrdinalIgnoreCase)) Describe(f, Path.GetRelativePath(gameDir, f));
+                foreach (string d in Directory.GetDirectories(dir)) sb.AppendLine(Path.GetRelativePath(gameDir, d) + "/");
+            }
+
+            if (count >= MaxInventoryFiles) sb.AppendLine($"(stopped after {MaxInventoryFiles} files)");
+            return sb.ToString();
+        }
+
+        static string Sha256(string path)
+        {
+            try
+            {
+                using FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                return Convert.ToHexString(SHA256.HashData(s)).ToLowerInvariant();
+            }
+            catch (Exception) { return "?"; }
+        }
+
+        // ---- System ----
+
+        static string BuildSystemInfo(string gameDir)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("OS: " + RuntimeInformation.OSDescription + " (" + RuntimeInformation.OSArchitecture + ")");
+            sb.AppendLine("Runtime: " + RuntimeInformation.FrameworkDescription);
+            sb.AppendLine("Processors: " + Environment.ProcessorCount);
+            sb.AppendLine("Memory: " + (GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024 * 1024)) + " MB");
+            sb.AppendLine("Culture: " + System.Globalization.CultureInfo.CurrentCulture.Name);
+            if (!string.IsNullOrEmpty(gameDir) && Directory.Exists(gameDir))
+            {
+                try
+                {
+                    DriveInfo drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(gameDir)));
+                    sb.AppendLine($"Game drive: {drive.Name} {drive.DriveFormat}, {drive.AvailableFreeSpace / (1024 * 1024)} MB free");
+                }
+                catch (Exception) { }
+                string writable = SafeGet(() =>
+                {
+                    string probe = Path.Combine(gameDir, ".ops-write-test");
+                    File.WriteAllText(probe, "");
+                    File.Delete(probe);
+                    return "yes";
+                }) ?? "no";
+                sb.AppendLine("Game folder writable: " + writable);
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                sb.AppendLine();
+                sb.AppendLine("Display adapters:");
+                const string adapters = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+                try
+                {
+                    using Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(adapters);
+                    foreach (string sub in k?.GetSubKeyNames() ?? Array.Empty<string>())
+                    {
+                        if (!Regex.IsMatch(sub, @"^\d{4}$")) continue;
+                        try
+                        {
+                            using Microsoft.Win32.RegistryKey a = k.OpenSubKey(sub);
+                            object desc = a?.GetValue("DriverDesc");
+                            if (desc == null) continue;
+                            sb.AppendLine($"  {desc}  driver {a.GetValue("DriverVersion")} ({a.GetValue("DriverDate")})");
+                        }
+                        catch (Exception) { }
+                    }
+                }
+                catch (Exception e) { sb.AppendLine("  (couldn't read: " + e.Message + ")"); }
+
+                sb.AppendLine();
+                sb.AppendLine("Compatibility settings (AppCompatFlags\\Layers) for the game:");
+                List<string> layers = CompatLayers().ToList();
+                if (layers.Count == 0) sb.AppendLine("  (none)");
+                foreach (string l in layers) sb.AppendLine("  " + l);
+            }
+            else
+            {
+                sb.AppendLine("Proton prefix: " + SafeGet(() => LauncherSettings.PrefixDir));
+            }
+            return sb.ToString();
+        }
+
+        // ---- Windows crash records ----
+
+        static string QueryCrashEvents()
+        {
+            const string query = "*[System[(Provider[@Name='Application Error'] or Provider[@Name='Windows Error Reporting'] or " +
+                                 "Provider[@Name='Application Hang'] or Provider[@Name='.NET Runtime']) and TimeCreated[timediff(@SystemTime) <= 1209600000]]]";
+            ProcessStartInfo info = new ProcessStartInfo("wevtutil.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+            };
+            foreach (string a in new[] { "qe", "Application", "/q:" + query, "/f:text", "/rd:true", "/c:300" }) info.ArgumentList.Add(a);
+            using Process p = Process.Start(info);
+            System.Threading.Tasks.Task<string> output = p.StandardOutput.ReadToEndAsync();
+            if (!p.WaitForExit(20000))
+            {
+                try { p.Kill(); } catch (Exception) { }
+                return "(wevtutil timed out)";
+            }
+            string text = output.Result;
+
+            // Only events about the game or the launcher.
+            string[] events = Regex.Split(text, @"(?=^Event\[\d+\]:)", RegexOptions.Multiline);
+            List<string> relevant = events.Where(e => e.Contains("nfs.exe", StringComparison.OrdinalIgnoreCase) ||
+                                                      e.Contains("OpenProStreet", StringComparison.OrdinalIgnoreCase))
+                                          .Take(25).ToList();
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("Application Error / WER / Hang / .NET Runtime events from the last 14 days mentioning nfs.exe or OpenProStreet (newest first).");
+            sb.AppendLine("Look at: Faulting module name, Exception code, Fault offset.");
+            sb.AppendLine();
+            if (relevant.Count == 0) sb.AppendLine("(none found)");
+            foreach (string e in relevant) sb.AppendLine(e.TrimEnd()).AppendLine();
+            return sb.ToString();
+        }
+
+        static void CollectWer(Action<string, string> addFile)
+        {
+            List<DirectoryInfo> reports = new List<DirectoryInfo>();
+            foreach (string root in new[]
+                     {
+                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                     })
+            {
+                foreach (string kind in new[] { "ReportArchive", "ReportQueue" })
+                {
+                    string dir = Path.Combine(root, "Microsoft", "Windows", "WER", kind);
+                    if (!Directory.Exists(dir)) continue;
+                    try { reports.AddRange(new DirectoryInfo(dir).GetDirectories("*nfs.exe*")); }
+                    catch (Exception) { }
+                }
+            }
+            int dumps = 0;
+            foreach (DirectoryInfo report in reports.OrderByDescending(d => d.LastWriteTimeUtc).Take(5))
+            {
+                foreach (FileInfo f in report.GetFiles())
+                {
+                    if (f.Name.EndsWith(".wer", StringComparison.OrdinalIgnoreCase) || f.Name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
+                        f.Name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                        addFile("windows/wer/" + report.Name + "/" + f.Name, f.FullName);
+                    else if (IsDump(f.Name) && dumps < 1)
+                    {
+                        addFile("windows/wer/" + report.Name + "/" + f.Name, f.FullName);
+                        dumps++;
+                    }
+                }
+            }
+        }
+
+        // UAC redirects writes into a Program Files game folder to VirtualStore, so the game and the
+        // launcher can see different INIs.
+        static void CollectVirtualStore(string gameDir, Action<string, string> addText)
+        {
+            string full = Path.GetFullPath(gameDir);
+            string root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root)) return;
+            string shadow = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VirtualStore", full.Substring(root.Length));
+            if (!Directory.Exists(shadow)) return;
+            foreach (string f in Directory.GetFiles(shadow, "*", SearchOption.AllDirectories).Take(50))
+            {
+                string name = Path.GetFileName(f);
+                if (IsSensitiveFile(name) || new FileInfo(f).Length > MaxEntryBytes) continue;
+                if (!name.EndsWith(".ini", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".log", StringComparison.OrdinalIgnoreCase)) continue;
+                string text = File.ReadAllText(f);
+                if (name.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)) text = RedactAnyIni(text);
+                addText("windows/virtualstore/" + Path.GetRelativePath(shadow, f).Replace('\\', '/'), text);
+            }
+        }
+
+        static T SafeGet<T>(Func<T> get)
+        {
+            try { return get(); }
+            catch (Exception) { return default; }
         }
     }
 }

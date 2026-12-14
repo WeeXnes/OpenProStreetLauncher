@@ -743,6 +743,36 @@ static class Tests
         Check(!names.Any(n => n.EndsWith(".key", StringComparison.OrdinalIgnoreCase)),
               "identity.key and any .key files are never included");
 
+        Check(names.Contains("files.txt") && names.Contains("system.txt"), "bundle contains the game folder inventory and system info");
+
+        string redactedAny = Diagnostics.RedactAnyIni("[Net]\nAuthToken=abc\nApiKey = xyz\nPort=1\n[Account]\nPassword=pw\n");
+        Check(!redactedAny.Contains("abc") && !redactedAny.Contains("xyz") && !redactedAny.Contains("=pw") && redactedAny.Contains("Port=1"),
+              "RedactAnyIni masks tokens, keys and passwords in third-party configs");
+        Check(Diagnostics.ExitCodeName(unchecked((int)0xC0000005)).Contains("ACCESS_VIOLATION") && Diagnostics.IsCrashExit(unchecked((int)0xC0000005)) &&
+              !Diagnostics.IsCrashExit(0), "exit codes are named and crashes recognised");
+
+        // Client crash reports and the launch history come along, and show up in the summary.
+        string appData2 = Path.Combine(root, "diag_appdata2");
+        Directory.CreateDirectory(Path.Combine(appData2, "crashes"));
+        File.WriteAllText(Path.Combine(appData2, "crashes", "crash-20261215-000008.txt"),
+            "OpenProStreet crash report\nClient:     12.0\nTime: x\nProcess: x\nStage:      EaNation::Init\nException:  0xC0000005 ACCESS_VIOLATION\nAddress:    nfs.exe+0x1560 (0x00401560)\n");
+        File.WriteAllBytes(Path.Combine(appData2, "crashes", "crash-20261215-000008.dmp"), new byte[] { 0x4D, 0x44, 0x4D, 0x50 });
+        File.WriteAllText(Path.Combine(appData2, "client.log"), "log\n");
+        Diagnostics.RecordGameExit(appData2, DateTime.Now.AddSeconds(-3), DateTime.Now, unchecked((int)0xC0000005), "Play");
+        string zip2 = Path.Combine(root, "bundle2.zip");
+        Diagnostics.CreateBundle(game, zip2, new[] { appData2 });
+        using (ZipArchive z2 = ZipFile.OpenRead(zip2))
+        {
+            string[] n2 = z2.Entries.Select(e => e.FullName).ToArray();
+            Check(n2.Contains("appdata/crashes/crash-20261215-000008.txt") && n2.Contains("appdata/crashes/crash-20261215-000008.dmp") &&
+                  n2.Contains("appdata/client.log") && n2.Contains("appdata/" + Diagnostics.LaunchLogName),
+                  "bundle contains client crash reports, dumps, client.log and the launch history");
+            using StreamReader sr = new StreamReader(z2.GetEntry("summary.txt").Open());
+            string summary = sr.ReadToEnd();
+            Check(summary.Contains("Stage:      EaNation::Init") && summary.Contains("ACCESS_VIOLATION") && summary.Contains("Findings:"),
+                  "summary shows the newest crash headline, launch history and findings");
+        }
+
         using StreamReader iniReader = new StreamReader(zip.GetEntry("config/OpenProStreetClient.ini").Open());
         string bundledIni = iniReader.ReadToEnd();
         Check(!bundledIni.Contains("super-secret") && bundledIni.Contains("Password=<redacted>") && bundledIni.Contains("Username=Alice"),

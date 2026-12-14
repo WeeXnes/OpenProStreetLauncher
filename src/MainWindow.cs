@@ -1026,6 +1026,27 @@ namespace OpenProStreetLauncher
             catch (Exception) { return ""; }
         }
 
+        // Records how the game ended in launches.log (part of the diagnostics bundle) and says so when
+        // it crashed, since a crash otherwise just looks like the game closing.
+        async Task WatchGame(System.Diagnostics.Process game)
+        {
+            DateTime started = DateTime.Now;
+            int code;
+            try
+            {
+                await game.WaitForExitAsync();
+                code = game.ExitCode;
+            }
+            catch (Exception) { return; }
+            finally { game.Dispose(); }
+            DateTime ended = DateTime.Now;
+            Diagnostics.RecordGameExit(LauncherSettings.DataDir, started, ended, code, "Play");
+            if (Diagnostics.IsCrashExit(code))
+                SetStatus($"The game crashed ({Diagnostics.ExitCodeName(code)}, 0x{unchecked((uint)code):X8}). Settings → Diagnostics bundle collects what's needed to fix it.", Ui.Danger);
+            else
+                SetStatus("The game closed.");
+        }
+
         async Task Play()
         {
             string exe = Game.ExePath(m_gameDir);
@@ -1037,9 +1058,10 @@ namespace OpenProStreetLauncher
             {
                 try
                 {
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { WorkingDirectory = m_gameDir, UseShellExecute = true });
+                    System.Diagnostics.Process game = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { WorkingDirectory = m_gameDir, UseShellExecute = true });
                     LauncherSettings.GameDir = m_gameDir;
                     SetStatus("Starting the game...");
+                    if (game != null) _ = WatchGame(game);
                 }
                 catch (Exception ex)
                 {
