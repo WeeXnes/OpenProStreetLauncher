@@ -5,21 +5,22 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Controls.Templates;
-using Path = System.IO.Path;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Path = System.IO.Path;
 
 namespace OpenProStreetLauncher
 {
     public class MainWindow : Window
     {
-        const double Pad = 32;
+        const double Pad = 28;
 
         readonly Steam m_steam = Steam.Find();
         string m_gameDir = Program.InitialGameDir ?? Game.FindGameDir();
@@ -30,33 +31,53 @@ namespace OpenProStreetLauncher
         readonly ContentControl m_page = new ContentControl();
         Control m_homePage, m_installPage, m_modsPage, m_settingsPage;
 
-        // Home
-        TextBlock m_folder, m_status;
-        StatusRow m_rowGame, m_rowLoader, m_rowMultiFix, m_rowClient, m_rowControllers, m_rowHdReflections, m_rowTextures, m_rowDxvk, m_rowSteam, m_rowConflicts;
+        // Sidebar context
+        TextBlock m_sidebarFolderText, m_sidebarStatusText;
+        Border m_sidebarStatusPill;
+        SegmentedControl m_sidebarTheme, m_settingsTheme;
+
+        // Dashboard
+        TextBlock m_folder, m_status, m_headerVersionText;
+        Border m_headerVersionPill;
+        Ellipse m_statusDot;
+        ProgressBar m_footerProgress;
+        ComponentCard m_cardGame, m_cardLoader, m_cardMultiFix, m_cardClient, m_cardControllers, m_cardHdReflections, m_cardTextures, m_cardDxvk, m_cardSteam;
         Button m_play, m_admin, m_steamPlay, m_uninstallGame;
-        Border m_footer;
+        Border m_footer, m_branchBanner, m_conflictBanner;
+        TextBlock m_branchBannerText, m_conflictBannerText;
+        Button m_returnToMaster, m_conflictDisableBtn;
+        string m_conflictPath;
         StackPanel m_homeReady, m_homeEmpty;
 
-        // Install
+        // Disc install (Linux)
         TextBox m_iso, m_patch, m_nocd, m_extExe;
         TextBlock m_nocdNote, m_stepText, m_installNote, m_extExeNote;
         ComboBox m_tool;
         ProgressBar m_progress;
         StackPanel m_stepLog;
+        Border m_installLogCard;
         Button m_installButton, m_runExeButton;
 
         // Mods
         TextBlock m_modsFolder, m_modsNote;
         ProgressBar m_modsProgress;
-        readonly List<ModRow> m_modRows = new List<ModRow>();
+        readonly List<ModCard> m_modCards = new List<ModCard>();
 
-        // Settings
-        RadioButton m_serverDefault, m_serverCustom, m_serverLan;
+        // Settings shell + categories
+        readonly List<Button> m_catButtons = new List<Button>();
+        readonly List<Control> m_catPanels = new List<Control>();
+        readonly List<bool> m_catNeedsGame = new List<bool>();
+        Control m_settingsNoGameBanner;
+        Control m_settingsGameContent;
+        int m_activeSettingsCat;
+
+        // Settings fields
+        SegmentedControl m_serverMode, m_shiftStyle, m_atmosphereLook;
         CheckBox m_useEaNation;
+        Control m_customServerPanel;
         TextBox m_address, m_port, m_eaNationPort, m_eaNationHttpPort, m_username, m_password;
         CheckBox m_autoLogin;
         CheckBox m_reshifted, m_shiftMemory, m_shiftCoast, m_shiftQuick, m_shiftSkip, m_shiftIndicator;
-        RadioButton m_shiftAdaptive, m_shiftClassic;
         Slider m_shortShift, m_sportShift, m_ecoThrottle, m_sportThrottle, m_quickShiftTime;
         StackPanel m_shiftOptions, m_shiftAdaptiveOptions;
         Control m_quickShiftTimeRow;
@@ -66,7 +87,6 @@ namespace OpenProStreetLauncher
         Slider m_overlayScale;
         StackPanel m_overlayOptions;
         CheckBox m_atmosphere;
-        ComboBox m_atmosphereStart;
         StackPanel m_atmosphereOptions;
         CheckBox m_discordInvites;
         CheckBox m_rightStickOrbit, m_orbitBlockShift, m_orbitInvertX, m_orbitInvertY;
@@ -77,9 +97,6 @@ namespace OpenProStreetLauncher
         TextBox m_clientBranchCustom;
         TextBlock m_clientBranchNote;
         Dictionary<string, BranchBuild> m_branchBuilds = new Dictionary<string, BranchBuild>(StringComparer.OrdinalIgnoreCase);
-        Border m_branchBanner;
-        TextBlock m_branchBannerText;
-        Button m_returnToMaster;
         TextBlock m_settingsNote, m_diagnosticsNote;
         TextBlock m_installText;
         Button m_installButton2, m_uninstallButton;
@@ -87,68 +104,70 @@ namespace OpenProStreetLauncher
         public MainWindow()
         {
             Title = "OpenProStreet Launcher";
-            Width = 760;
-            Height = 720;
-            MinWidth = 640;
-            MinHeight = 520;
+            Width = 1120;
+            Height = 740;
+            MinWidth = 840;
+            MinHeight = 560;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             try { Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://OpenProStreetLauncher/assets/logo.png"))); } catch (Exception) { }
 
-            // Header: the logo and wordmark on the left, plain text navigation on the right.
-            Image logo = new Image { Width = 28, Height = 28, VerticalAlignment = VerticalAlignment.Center };
-            try { logo.Source = new Bitmap(AssetLoader.Open(new Uri("avares://OpenProStreetLauncher/assets/logo.png"))); } catch (Exception) { }
-            StackPanel brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, VerticalAlignment = VerticalAlignment.Center };
-            brand.Children.Add(logo);
-            brand.Children.Add(Ui.Text("OpenProStreet", "wordmark"));
-            TextBlock app = Ui.Text("/  Launcher", "wordmark");
-            app.Foreground = Ui.Idle;
-            brand.Children.Add(app);
-            m_navHome = Nav("Home", () => ShowPage(m_homePage));
-            m_navInstall = Nav("Install", () => ShowPage(m_installPage));
+            m_navHome = SideNav("Dashboard", Icons.Home, () => ShowPage(m_homePage));
+            m_navMods = SideNav("Mods", Icons.Package, () => ShowPage(m_modsPage));
+            m_navInstall = SideNav("Disc Install", Icons.Download, () => ShowPage(m_installPage));
             m_navInstall.IsVisible = !OperatingSystem.IsWindows();
-            m_navMods = Nav("Mods", () => ShowPage(m_modsPage));
-            m_navSettings = Nav("Settings", () => ShowPage(m_settingsPage));
-            StackPanel nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            nav.Children.Add(m_navHome);
-            nav.Children.Add(m_navInstall);
-            nav.Children.Add(m_navMods);
-            nav.Children.Add(m_navSettings);
-            Grid header = new Grid { Height = 60, Margin = new Thickness(24, 0, 20, 0) };
-            header.Children.Add(brand);
-            header.Children.Add(nav);
+            m_navSettings = SideNav("Settings", Icons.Sliders, () => ShowPage(m_settingsPage));
 
             m_homePage = BuildHome();
             m_installPage = BuildInstall();
             m_modsPage = BuildMods();
             m_settingsPage = BuildSettings();
 
-            DockPanel root = new DockPanel();
-            Border headerBorder = new Border { Child = header, BorderBrush = Ui.Line, BorderThickness = new Thickness(0, 0, 0, 1) };
-            DockPanel.SetDock(headerBorder, Dock.Top);
-            root.Children.Add(headerBorder);
-            // Play and the status line stay at the bottom, so they fit on a Steam Deck's screen too.
-            Grid footerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(Pad, 14, Pad, 14) };
-            m_status.VerticalAlignment = VerticalAlignment.Center;
-            m_status.Margin = new Thickness(0, 0, 16, 0);
-            footerGrid.Children.Add(m_status);
+            Control sidebar = BuildSidebar();
 
-            StackPanel footerButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right };
+            // Right workspace: Launch dock at bottom + active page filling remaining space.
+            DockPanel stage = new DockPanel { LastChildFill = true };
+
+            m_statusDot = new Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
+            Ui.Bind(m_statusDot, Shape.FillProperty, "TextMutedBrush");
+            m_status.VerticalAlignment = VerticalAlignment.Center;
+            m_footerProgress = new ProgressBar { IsIndeterminate = true, Width = 130, IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
+
+            StackPanel statusLeft = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 10,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            statusLeft.Children.Add(m_statusDot);
+            statusLeft.Children.Add(m_status);
+            statusLeft.Children.Add(m_footerProgress);
+
+            StackPanel footerButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Right };
             if (m_admin != null) footerButtons.Children.Add(m_admin);
             if (OperatingSystem.IsWindows()) footerButtons.Children.Add(m_steamPlay);
             footerButtons.Children.Add(m_play);
+
+            Grid footerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(Pad, 12, Pad, 12) };
+            footerGrid.Children.Add(statusLeft);
             Grid.SetColumn(footerButtons, 1);
             footerGrid.Children.Add(footerButtons);
 
-            m_footer = new Border { Child = footerGrid, BorderBrush = Ui.Line, BorderThickness = new Thickness(0, 1, 0, 0) };
+            m_footer = new Border { Child = footerGrid, BorderThickness = new Thickness(0, 1, 0, 0) };
+            Ui.Bind(m_footer, Border.BackgroundProperty, "Surface1Brush");
+            Ui.Bind(m_footer, Border.BorderBrushProperty, "DividerBrush");
             DockPanel.SetDock(m_footer, Dock.Bottom);
-            root.Children.Add(m_footer);
-            root.Children.Add(new ScrollViewer { Content = m_page, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
-            Content = root;
+            stage.Children.Add(m_footer);
+            stage.Children.Add(m_page);
+
+            Grid shell = new Grid { ColumnDefinitions = new ColumnDefinitions("244,*") };
+            shell.Children.Add(sidebar);
+            Grid.SetColumn(stage, 1);
+            shell.Children.Add(stage);
+            Content = shell;
 
             ShowPage(m_homePage);
             Opened += async (s, e) =>
             {
-                // Whichever way the game was found, remember it for next time.
                 if (Program.ScreenshotDir == null && Game.IsGameDir(m_gameDir) && LauncherSettings.GameDir != m_gameDir) LauncherSettings.GameDir = m_gameDir;
                 RefreshHome();
                 if (Program.ScreenshotDir != null)
@@ -162,10 +181,112 @@ namespace OpenProStreetLauncher
             };
         }
 
-        Button Nav(string text, Action click)
+        Control BuildSidebar()
         {
-            Button b = Ui.Button(text, false, click);
-            b.Classes.Add("nav");
+            // Brand header
+            Image logo = new Image { Width = 26, Height = 26, VerticalAlignment = VerticalAlignment.Center };
+            try { logo.Source = new Bitmap(AssetLoader.Open(new Uri("avares://OpenProStreetLauncher/assets/logo.png"))); } catch (Exception) { }
+
+            Border tag = new Border { Child = Ui.Text("Launcher", "badge"), VerticalAlignment = VerticalAlignment.Center };
+            tag.Classes.Add("chip");
+
+            StackPanel brandRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(6, 4, 0, 18) };
+            brandRow.Children.Add(logo);
+            TextBlock brandTitle = Ui.Text("OpenProStreet", "card-title");
+            brandTitle.VerticalAlignment = VerticalAlignment.Center;
+            brandRow.Children.Add(brandTitle);
+            brandRow.Children.Add(tag);
+
+            // Navigation groups
+            TextBlock playLabel = Ui.Micro("Play");
+            playLabel.Margin = new Thickness(12, 0, 0, 4);
+            TextBlock cfgLabel = Ui.Micro("Configure");
+            cfgLabel.Margin = new Thickness(12, 16, 0, 4);
+
+            StackPanel navStack = new StackPanel { Spacing = 3 };
+            navStack.Children.Add(playLabel);
+            navStack.Children.Add(m_navHome);
+            navStack.Children.Add(m_navMods);
+            navStack.Children.Add(m_navInstall);
+            navStack.Children.Add(cfgLabel);
+            navStack.Children.Add(m_navSettings);
+
+            // Bottom context card: active game folder + theme toggle
+            m_sidebarFolderText = Ui.Text("No folder chosen", "row-text");
+            m_sidebarFolderText.TextWrapping = TextWrapping.NoWrap;
+            m_sidebarFolderText.TextTrimming = TextTrimming.CharacterEllipsis;
+            m_sidebarStatusPill = Ui.StatusPill(out m_sidebarStatusText, "Unset", "Surface3Brush", "TextSecondaryBrush");
+
+            Grid ctxTop = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+            ctxTop.Children.Add(Ui.Icon(Icons.Folder, 14, "TextSecondaryBrush"));
+            TextBlock ctxCaption = Ui.Text("Game folder", "compact-hint");
+            ctxCaption.Margin = new Thickness(8, 0, 0, 0);
+            ctxCaption.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(ctxCaption, 1);
+            ctxTop.Children.Add(ctxCaption);
+            Grid.SetColumn(m_sidebarStatusPill, 2);
+            ctxTop.Children.Add(m_sidebarStatusPill);
+
+            Button changeBtn = Ui.CompactButton("Change folder", false, async () => await ChooseFolder());
+            changeBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+
+            Border contextCard = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(12),
+                Child = Ui.Stack(8, ctxTop, m_sidebarFolderText, changeBtn),
+            };
+            Ui.Bind(contextCard, Border.BackgroundProperty, "Surface1Brush");
+            Ui.Bind(contextCard, Border.BorderBrushProperty, "DividerBrush");
+
+            m_sidebarTheme = new SegmentedControl(new[] { "Dark", "Light", "System" }, ThemeIndex(LauncherSettings.Theme));
+            m_sidebarTheme.HorizontalAlignment = HorizontalAlignment.Stretch;
+            m_sidebarTheme.SelectionChanged += idx => SetLauncherTheme(IndexTheme(idx));
+
+            StackPanel bottom = Ui.Stack(10,
+                contextCard,
+                Ui.Stack(5, Ui.Micro("Theme"), m_sidebarTheme));
+
+            DockPanel sideDock = new DockPanel { LastChildFill = true, Margin = new Thickness(16) };
+            DockPanel.SetDock(brandRow, Dock.Top);
+            sideDock.Children.Add(brandRow);
+            DockPanel.SetDock(bottom, Dock.Bottom);
+            sideDock.Children.Add(bottom);
+            sideDock.Children.Add(navStack);
+
+            Border side = new Border { Child = sideDock, BorderThickness = new Thickness(0, 0, 1, 0) };
+            Ui.Bind(side, Border.BackgroundProperty, "BackgroundBrush");
+            Ui.Bind(side, Border.BorderBrushProperty, "DividerBrush");
+            return side;
+        }
+
+        static int ThemeIndex(string theme) =>
+            string.Equals(theme, "Light", StringComparison.OrdinalIgnoreCase) ? 1
+            : string.Equals(theme, "System", StringComparison.OrdinalIgnoreCase) ? 2
+            : 0;
+
+        static string IndexTheme(int index) => index == 1 ? "Light" : index == 2 ? "System" : "Dark";
+
+        void SetLauncherTheme(string theme)
+        {
+            LauncherSettings.Theme = theme;
+            App.ApplyTheme(theme);
+            int idx = ThemeIndex(theme);
+            if (m_sidebarTheme != null) m_sidebarTheme.SelectedIndex = idx;
+            if (m_settingsTheme != null) m_settingsTheme.SelectedIndex = idx;
+        }
+
+        static Button SideNav(string text, string iconData, Action click)
+        {
+            StackPanel content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            content.Children.Add(Ui.Icon(iconData, 18, "TextSecondaryBrush"));
+            TextBlock label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center };
+            content.Children.Add(label);
+
+            Button b = new Button { Content = content };
+            b.Classes.Add("sidenav");
+            b.Click += (s, e) => click();
             return b;
         }
 
@@ -177,125 +298,171 @@ namespace OpenProStreetLauncher
             m_navMods.Classes.Set("active", page == m_modsPage);
             m_navSettings.Classes.Set("active", page == m_settingsPage);
             if (page == m_homePage) RefreshHome();
-            else m_footer.IsVisible = false;
+            else UpdateFooterVisibility();
             if (page == m_modsPage) RefreshMods();
             if (page == m_settingsPage) LoadSettings();
             if (page == m_installPage) RefreshTools();
         }
 
-        static StackPanel Page() => new StackPanel { Margin = new Thickness(Pad, 28, Pad, Pad), Spacing = 0 };
-
-        static Border List(params StatusRow[] rows)
+        void UpdateFooterVisibility()
         {
-            StackPanel p = new StackPanel();
-            foreach (StatusRow r in rows) p.Children.Add(r);
-            Border b = new Border { Child = p };
-            b.Classes.Add("list");
-            return b;
+            if (m_footer == null) return;
+            bool have = Game.IsGameDir(m_gameDir);
+            m_footer.IsVisible = have && (m_page.Content == m_homePage || m_busy);
+            m_footerProgress.IsVisible = m_busy;
         }
 
-        // ---- Home ----
+        static ScrollViewer ScrollablePage(Control content) => new ScrollViewer
+        {
+            Content = content,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+
+        static StackPanel Page() => new StackPanel { Margin = new Thickness(Pad, 22, Pad, Pad), Spacing = 0 };
+
+        // ---- Home / Dashboard ----
 
         Control BuildHome()
         {
             StackPanel page = Page();
 
-            // No game yet: the ways to get one.
+            // Empty onboarding state: card-based choices instead of a plain list.
             if (OperatingSystem.IsWindows())
             {
-                StatusRow fromFolder = new StatusRow("Select game folder", true);
-                fromFolder.Set(Ui.Idle, "Pick the folder with nfs.exe in it.", "Choose", ChooseFolder);
-                m_homeEmpty = Ui.Stack(0,
-                    Ui.Text("Select Need for Speed: ProStreet folder", "title"),
-                    Spaced(Ui.Text("Pick the folder where Need for Speed: ProStreet is installed. The launcher will check components and configure OpenProStreet."), 8, 24),
-                    List(fromFolder));
+                m_homeEmpty = Ui.Stack(20,
+                    Ui.EmptyStateCard(
+                        Icons.Folder,
+                        "Select Need for Speed: ProStreet folder",
+                        "Pick the folder containing nfs.exe. The launcher verifies your game files, installs OpenProStreet, and keeps updates current.",
+                        "Choose game folder",
+                        () => _ = ChooseFolder()));
+                m_homeEmpty.Margin = new Thickness(0, 40, 0, 0);
             }
             else
             {
-                StatusRow fromDisc = new StatusRow("Install from your disc image");
-                fromDisc.Set(Ui.Idle, "Runs the game's installer, the 1.1 patch and your nfs.exe in Proton, then adds everything else.", "Start", () => { ShowPage(m_installPage); return Task.CompletedTask; });
-                StatusRow fromFolder = new StatusRow("Use a game folder you already have", true);
-                fromFolder.Set(Ui.Idle, "A folder with nfs.exe in it. The launcher installs the rest and adds it to Steam.", "Choose", ChooseFolder);
-                m_homeEmpty = Ui.Stack(0,
-                    Ui.Text("Set up Need for Speed: ProStreet", "title"),
-                    Spaced(Ui.Text("The game runs in Steam with Proton. Install it from your own disc image, or use a game folder you already have, for example one copied from Windows."), 8, 24),
-                    List(fromDisc, fromFolder));
+                Border headerCard = Ui.EmptyStateCard(
+                    Icons.Disc,
+                    "Set up Need for Speed: ProStreet",
+                    "Runs in Steam via Proton. Install cleanly from your DVD image, or point the launcher to an existing game folder.");
+
+                Border discCard = Ui.SectionCard("Install from disc image", Icons.Download,
+                    Ui.Text("Runs the official installer, 1.1 patch and No-CD exe in Proton, then adds ASI Loader, MultiFix, client and Steam shortcut.", "compact"),
+                    Spaced(Ui.Button("Start disc setup", true, () => ShowPage(m_installPage)), 6, 0));
+
+                Border existingCard = Ui.SectionCard("Use existing game folder", Icons.Folder,
+                    Ui.Text("Already have an unpacked Need for Speed: ProStreet folder? Select nfs.exe and the launcher configures Proton and plugins.", "compact"),
+                    Spaced(Ui.Button("Choose folder", false, () => _ = ChooseFolder()), 6, 0));
+
+                Grid choices = new Grid { ColumnDefinitions = new ColumnDefinitions("*,14,*") };
+                choices.Children.Add(discCard);
+                Grid.SetColumn(existingCard, 2);
+                choices.Children.Add(existingCard);
+
+                m_homeEmpty = Ui.Stack(18, headerCard, choices);
+                m_homeEmpty.MaxWidth = 760;
+                m_homeEmpty.HorizontalAlignment = HorizontalAlignment.Center;
+                m_homeEmpty.Margin = new Thickness(0, 24, 0, 0);
             }
             page.Children.Add(m_homeEmpty);
 
-            // A game: what's installed, and Play.
-            m_folder = Ui.Text("", "strong");
-            Grid folderRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            folderRow.Children.Add(Ui.Stack(6, Ui.Micro("Game folder"), m_folder));
-            Button change = Ui.Button("Change", false, async () => await ChooseFolder());
-            m_uninstallGame = Ui.Button("Uninstall", false, async () => await UninstallGame());
+            // Dashboard ready state
+            m_folder = Ui.Text("", "mono");
+            m_headerVersionPill = Ui.StatusPill(out m_headerVersionText, "Client", "Surface3Brush", "TextSecondaryBrush");
+
+            StackPanel titleLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+            titleLeft.Children.Add(Ui.Text("Dashboard", "h1"));
+            titleLeft.Children.Add(m_headerVersionPill);
+
+            m_uninstallGame = Ui.DangerButton("Uninstall", true, async () => await UninstallGame());
             m_uninstallGame.IsVisible = false;
-            StackPanel folderButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, VerticalAlignment = VerticalAlignment.Center };
-            folderButtons.Children.Add(m_uninstallGame);
-            folderButtons.Children.Add(change);
-            Grid.SetColumn(folderButtons, 1);
-            folderRow.Children.Add(folderButtons);
+            Button change = Ui.CompactButton("Change folder", false, async () => await ChooseFolder());
+            StackPanel headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            headerActions.Children.Add(m_uninstallGame);
+            headerActions.Children.Add(change);
 
-            m_rowGame = new StatusRow("Game");
-            m_rowLoader = new StatusRow("Ultimate ASI Loader");
-            m_rowMultiFix = new StatusRow("XNFSPS MultiFix");
-            m_rowClient = new StatusRow("OpenProStreet client");
-            m_rowControllers = new StatusRow("Controller support");
-            m_rowHdReflections = new StatusRow("HD reflections");
-            m_rowTextures = new StatusRow("Texture packs");
-            m_rowDxvk = new StatusRow("DXVK (Vulkan)");
-            m_rowDxvk.IsVisible = OperatingSystem.IsWindows(); // Proton runs the game on DXVK already
-            m_rowSteam = new StatusRow(OperatingSystem.IsWindows() ? "Steam shortcut" : "Steam and Proton");
-            m_rowConflicts = new StatusRow("Conflicting plugins", true);
+            Grid dashHead = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            dashHead.Children.Add(titleLeft);
+            Grid.SetColumn(headerActions, 1);
+            dashHead.Children.Add(headerActions);
 
-            m_status = Ui.Text("", "small");
-            m_admin = Ui.Button("Restart as admin", false, RestartAsAdmin);
-            m_admin.Classes.Add("big");
-            m_admin.IsVisible = false;
-            // On Windows, a second way to start: through the game's Steam shortcut, so Steam's overlay,
-            // playtime and controller settings apply. Until there's a shortcut, it adds one.
-            m_steamPlay = Ui.Button("Add to Steam", false, async () => await SteamPlay());
-            m_steamPlay.Classes.Add("big");
-            m_steamPlay.IsVisible = false;
-            m_play = Ui.Button("Play", true, async () => await Play());
-            m_play.Classes.Add("big");
-            m_play.HorizontalAlignment = HorizontalAlignment.Right;
+            Border folderStrip = Ui.SourceChip(Icons.Folder, "Game folder:", m_folder);
 
-            // Shown while an experimental feature build is installed or selected.
-            m_branchBannerText = Ui.Text("", "small");
-            m_branchBannerText.VerticalAlignment = VerticalAlignment.Center;
-            m_returnToMaster = Ui.Button("Return to stable master", true, async () => await ReturnToMaster());
-            m_returnToMaster.VerticalAlignment = VerticalAlignment.Center;
-            Grid bannerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-            TextBlock badge = Ui.Text("EXPERIMENTAL", "micro");
-            badge.Foreground = Ui.Warning;
-            badge.VerticalAlignment = VerticalAlignment.Center;
-            badge.Margin = new Thickness(0, 0, 12, 0);
-            bannerGrid.Children.Add(badge);
-            Grid.SetColumn(m_branchBannerText, 1);
-            bannerGrid.Children.Add(m_branchBannerText);
-            m_returnToMaster.Margin = new Thickness(12, 0, 0, 0);
-            Grid.SetColumn(m_returnToMaster, 2);
-            bannerGrid.Children.Add(m_returnToMaster);
-            m_branchBanner = new Border
+            // Conditional alerts (hidden unless needed)
+            m_branchBannerText = Ui.Text("", "compact");
+            m_returnToMaster = Ui.CompactButton("Return to master", true, async () => await ReturnToMaster());
+            m_branchBanner = Ui.DangerCard("Experimental update branch", m_branchBannerText, m_returnToMaster);
+            m_branchBanner.IsVisible = false;
+
+            m_conflictBannerText = Ui.Text("", "compact");
+            m_conflictDisableBtn = Ui.DangerButton("Disable plugin", true, async () =>
             {
-                BorderBrush = Ui.Warning,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(16, 12),
-                Margin = new Thickness(0, 24, 0, 0),
-                Child = bannerGrid,
-                IsVisible = false,
-            };
+                if (!string.IsNullOrEmpty(m_conflictPath)) await Disable(m_conflictPath);
+            });
+            m_conflictBanner = Ui.DangerCard("Conflicting plugin detected", m_conflictBannerText, m_conflictDisableBtn);
+            m_conflictBanner.IsVisible = false;
 
-            m_homeReady = Ui.Stack(0,
-                folderRow,
+            // Core runtime cards
+            m_cardGame = new ComponentCard("Game (nfs.exe)", Icons.Shield);
+            m_cardClient = new ComponentCard("OpenProStreet client", Icons.Wifi);
+            m_cardLoader = new ComponentCard("Ultimate ASI Loader", Icons.Layers);
+            m_cardMultiFix = new ComponentCard("XNFSPS MultiFix", Icons.Wrench);
+
+            // Enhancements & platform cards
+            m_cardControllers = new ComponentCard("Controller support", Icons.Gamepad);
+            m_cardHdReflections = new ComponentCard("HD reflections", Icons.Sparkles);
+            m_cardTextures = new ComponentCard("Texture packs", Icons.Image);
+            m_cardSteam = new ComponentCard(OperatingSystem.IsWindows() ? "Steam shortcut" : "Steam and Proton", Icons.Terminal);
+            m_cardDxvk = new ComponentCard("DXVK (Vulkan)", Icons.Cpu);
+            m_cardDxvk.IsVisible = OperatingSystem.IsWindows();
+
+            // Footer controls
+            m_status = Ui.Text("Ready to launch", "compact");
+            m_admin = Ui.Button("Restart as admin", false, RestartAsAdmin);
+            m_admin.IsVisible = false;
+            m_steamPlay = Ui.Button("Add to Steam", false, async () => await SteamPlay());
+            m_steamPlay.IsVisible = false;
+
+            StackPanel playContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            playContent.Children.Add(Ui.Icon(Icons.Play, 14, "OnPrimaryBrush"));
+            playContent.Children.Add(new TextBlock { Text = "Play", VerticalAlignment = VerticalAlignment.Center });
+            m_play = new Button { Content = playContent, MinWidth = 116 };
+            m_play.Classes.Add("primary");
+            m_play.Click += async (s, e) => await Play();
+
+            Control coreGrid = TwoColumnGrid(m_cardGame, m_cardClient, m_cardLoader, m_cardMultiFix);
+            List<Control> extraCards = new List<Control> { m_cardControllers, m_cardHdReflections, m_cardTextures, m_cardSteam };
+            if (OperatingSystem.IsWindows()) extraCards.Add(m_cardDxvk);
+            Control extraGrid = TwoColumnGrid(extraCards.ToArray());
+
+            m_homeReady = Ui.Stack(14,
+                dashHead,
+                folderStrip,
                 m_branchBanner,
-                Spaced(Ui.Micro("Components"), 32, 12),
-                List(m_rowGame, m_rowLoader, m_rowMultiFix, m_rowClient, m_rowControllers, m_rowHdReflections, m_rowTextures, m_rowDxvk, m_rowSteam, m_rowConflicts),
-                new Control { Height = 8 });
+                m_conflictBanner,
+                Spaced(Ui.Micro("Core runtime"), 6, 0),
+                coreGrid,
+                Spaced(Ui.Micro("Enhancements & platform"), 6, 0),
+                extraGrid);
             page.Children.Add(m_homeReady);
-            return page;
+
+            return ScrollablePage(page);
+        }
+
+        static StackPanel TwoColumnGrid(params Control[] cards)
+        {
+            StackPanel rows = new StackPanel { Spacing = 12 };
+            for (int i = 0; i < cards.Length; i += 2)
+            {
+                Grid row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,12,*") };
+                row.Children.Add(cards[i]);
+                if (i + 1 < cards.Length)
+                {
+                    Grid.SetColumn(cards[i + 1], 2);
+                    row.Children.Add(cards[i + 1]);
+                }
+                rows.Children.Add(row);
+            }
+            return rows;
         }
 
         static T Spaced<T>(T c, double top, double bottom) where T : Control
@@ -308,8 +475,17 @@ namespace OpenProStreetLauncher
 
         void SetStatus(string text, IBrush colour = null)
         {
-            m_status.Text = text;
-            m_status.Foreground = colour ?? new SolidColorBrush(Color.Parse("#A3A3A3"));
+            m_status.Text = string.IsNullOrEmpty(text) ? "Ready" : text;
+            if (colour != null)
+            {
+                m_status.Foreground = colour;
+                m_statusDot.Fill = colour;
+            }
+            else
+            {
+                Ui.Bind(m_status, TextBlock.ForegroundProperty, "TextSecondaryBrush");
+                Ui.Bind(m_statusDot, Shape.FillProperty, "SuccessBrush");
+            }
         }
 
         void RefreshHome()
@@ -317,10 +493,19 @@ namespace OpenProStreetLauncher
             bool have = Game.IsGameDir(m_gameDir);
             m_homeEmpty.IsVisible = !have;
             m_homeReady.IsVisible = have;
-            if (m_footer != null) m_footer.IsVisible = have && m_page.Content == m_homePage;
+
+            if (m_sidebarFolderText != null)
+            {
+                m_sidebarFolderText.Text = have ? Path.GetFileName(m_gameDir.TrimEnd('/', '\\')) : "Not selected";
+                ToolTip.SetTip(m_sidebarFolderText, have ? m_gameDir : "Choose your Need for Speed: ProStreet folder");
+                Ui.SetPill(m_sidebarStatusPill, m_sidebarStatusText, have ? "Ready" : "Unset", have ? StatusLevel.Ok : StatusLevel.Neutral);
+            }
+
+            UpdateFooterVisibility();
             if (!have) return;
 
             m_folder.Text = m_gameDir;
+            ToolTip.SetTip(m_folder, m_gameDir);
             Framerate.FixOnce(m_gameDir);
             m_uninstallGame.IsVisible = OperatingSystem.IsLinux() && GameUninstall.IsInLauncherPrefix(m_gameDir);
             m_uninstallGame.IsEnabled = !m_busy;
@@ -329,19 +514,25 @@ namespace OpenProStreetLauncher
             string exe = Game.ExePath(m_gameDir);
 
             if (OperatingSystem.IsLinux() && Game.IsSupportedExe(exe) && ExeFix.Needed(exe))
-                m_rowGame.Set(Ui.Warning, "nfs.exe version 1.1, but it crashes in Proton until its headers are fixed", "Fix",
+                m_cardGame.Set(StatusLevel.Warn, "Needs fix", "nfs.exe v1.1 crashes in Proton until its section headers are fixed.", "Fix exe",
                     () => Run("Fixing nfs.exe for Proton...", () => ExeFix.Apply(exe)));
-            else if (Game.IsSupportedExe(exe)) m_rowGame.Set(Ui.Success, OperatingSystem.IsWindows() ? "nfs.exe version 1.1, ready" : "nfs.exe version 1.1, ready for Proton");
-            else m_rowGame.Set(Ui.Danger, "This nfs.exe can't be patched. Use the unpacked 1.1 No-CD exe.", "Replace", ReplaceExe);
+            else if (Game.IsSupportedExe(exe))
+                m_cardGame.Set(StatusLevel.Ok, "Ready", OperatingSystem.IsWindows() ? "Unpacked nfs.exe version 1.1 verified." : "Unpacked nfs.exe v1.1 ready for Proton.");
+            else
+                m_cardGame.Set(StatusLevel.Error, "Unsupported", "This nfs.exe can't be patched. Use the unpacked 1.1 No-CD exe.", "Replace...", ReplaceExe);
 
-            if (Game.FindFile(m_gameDir, Game.Loader) != null) m_rowLoader.Set(Ui.Success, "Installed");
-            else m_rowLoader.Set(Ui.Danger, "Missing. Without it, nothing in the scripts folder loads.", "Install",
-                () => Run("Installing the ASI loader...", () => Downloads.InstallLoader(m_gameDir)));
+            if (Game.FindFile(m_gameDir, Game.Loader) != null)
+                m_cardLoader.Set(StatusLevel.Ok, "Installed", "Ultimate ASI Loader is present next to nfs.exe.");
+            else
+                m_cardLoader.Set(StatusLevel.Error, "Missing", "Without Ultimate ASI Loader, scripts/*.asi plugins won't load.", "Install",
+                    () => Run("Installing the ASI loader...", () => Downloads.InstallLoader(m_gameDir)));
 
             bool mfAsi = Game.FindFile(Scripts, Game.MultiFixAsi) != null, mfIni = Game.FindFile(Scripts, Game.MultiFixIni) != null;
-            if (mfAsi && mfIni) m_rowMultiFix.Set(Ui.Success, "Installed");
-            else m_rowMultiFix.Set(Ui.Danger, mfAsi ? "Its ini file is missing" : "Missing. The client needs it.", "Install",
-                () => Run("Installing XNFSPS MultiFix...", () => Downloads.InstallMultiFix(Scripts)));
+            if (mfAsi && mfIni)
+                m_cardMultiFix.Set(StatusLevel.Ok, "Installed", "XNFSPS MultiFix and its configuration file are present.");
+            else
+                m_cardMultiFix.Set(StatusLevel.Error, "Missing", mfAsi ? "XNFSPS-MultiFix.ini is missing." : "Required companion plugin for OpenProStreet.", "Install",
+                    () => Run("Installing XNFSPS MultiFix...", () => Downloads.InstallMultiFix(Scripts)));
 
             string branch = LauncherSettings.ClientBranch;
             bool featureBranch = !Downloads.IsDefaultBranch(branch);
@@ -357,79 +548,110 @@ namespace OpenProStreetLauncher
             UpdateBranchBanner(branch, featureBranch, installed != null && hasFbInstalled ? installedProduct : null);
 
             if (installed == null)
-                m_rowClient.Set(Ui.Danger, "Not installed", "Install", () => InstallClient(false));
+            {
+                Ui.SetPill(m_headerVersionPill, m_headerVersionText, "Client missing", StatusLevel.Error);
+                m_cardClient.Set(StatusLevel.Error, "Missing", "OpenProStreetClient.asi is not in scripts/.", "Install", () => InstallClient(false));
+            }
             else if (featureBranch && m_latest != null && !string.Equals(installedProduct, m_latest.Version, StringComparison.OrdinalIgnoreCase))
-                m_rowClient.Set(Ui.Warning, "Installed: " + shownInstalled + ". Branch '" + branch + "' (" + (m_latest.Version ?? "latest") + ") is ready.", "Switch", () => InstallClient(true));
+            {
+                Ui.SetPill(m_headerVersionPill, m_headerVersionText, "v" + shownInstalled, StatusLevel.Warn);
+                m_cardClient.Set(StatusLevel.Warn, "Update", "Installed " + shownInstalled + ". Branch '" + branch + "' (" + (m_latest.Version ?? "latest") + ") is ready.", "Switch", () => InstallClient(true));
+            }
             else if (!featureBranch && m_latest != null && (hasFbInstalled || (latest != null && latest > installed)))
-                m_rowClient.Set(Ui.Warning, hasFbInstalled
+            {
+                Ui.SetPill(m_headerVersionPill, m_headerVersionText, "v" + shownInstalled, StatusLevel.Warn);
+                m_cardClient.Set(StatusLevel.Warn, hasFbInstalled ? "Switch" : "Update", hasFbInstalled
                     ? ("Feature build " + shownInstalled + " installed. Stable " + Game.Show(latest) + " is available.")
-                    : ("Version " + shownInstalled + ". Version " + Game.Show(latest) + " is out."),
+                    : ("Version " + shownInstalled + " installed; " + Game.Show(latest) + " is available."),
                     hasFbInstalled ? "Switch" : "Update", () => InstallClient(true));
+            }
             else if (!sdk)
-                m_rowClient.Set(Ui.Warning, "Version " + shownInstalled + ", but discord_game_sdk.dll is missing", "Install", () => InstallClient(false));
+            {
+                Ui.SetPill(m_headerVersionPill, m_headerVersionText, "v" + shownInstalled, StatusLevel.Warn);
+                m_cardClient.Set(StatusLevel.Warn, "Incomplete", "Version " + shownInstalled + " installed, but discord_game_sdk.dll is missing.", "Repair", () => InstallClient(false));
+            }
             else if (m_latest != null)
-                m_rowClient.Set(Ui.Success, "Version " + shownInstalled + (featureBranch ? " (" + branch + ")" : "") + ", the newest");
+            {
+                Ui.SetPill(m_headerVersionPill, m_headerVersionText, "v" + shownInstalled, StatusLevel.Ok);
+                m_cardClient.Set(StatusLevel.Ok, "Up to date", "Version " + shownInstalled + (featureBranch ? " (" + branch + ")" : "") + " is current.");
+            }
             else
-                m_rowClient.Set(Ui.Success, "Version " + shownInstalled + (featureBranch ? " (" + branch + ")" : "") + (m_latestFailed ? ". Couldn't check for updates." : ". Checking for updates..."));
+            {
+                Ui.SetPill(m_headerVersionPill, m_headerVersionText, "v" + shownInstalled, StatusLevel.Ok);
+                m_cardClient.Set(StatusLevel.Ok, "Installed", "Version " + shownInstalled + (featureBranch ? " (" + branch + ")" : "") + (m_latestFailed ? ". Update check offline." : ". Checking updates..."));
+            }
 
-            // NFS-XtendedInput: on while its plugin is in scripts. Updated with the client.
             if (Game.FindFile(Scripts, Game.XtendedInputAsi) != null)
-                m_rowControllers.Set(Ui.Success, "On (NFS-XtendedInput). Xbox pads, and Stadia or PlayStation pads through Steam Input.", "Turn off",
+                m_cardControllers.Set(StatusLevel.Ok, "On", "NFS-XtendedInput active for Xbox, PlayStation and Steam controllers.", "Turn off",
                     () => Run("Turning controller support off...", () => Downloads.RemoveXtendedInput(m_gameDir)));
             else
-                m_rowControllers.Set(Ui.Idle, "Off. The game reads controllers through DirectInput.", "Turn on",
+                m_cardControllers.Set(StatusLevel.Neutral, "Off", "DirectInput default. Turn on for modern XInput / Steam Input controllers.", "Turn on",
                     () => Run("Turning controller support on...", () => Downloads.InstallXtendedInput(m_gameDir, true)));
 
-            // NFS HD Reflections: on while its plugin is in scripts. Updated with the client.
             if (Game.FindFile(Scripts, Game.HdReflectionsAsi) != null)
-                m_rowHdReflections.Set(Ui.Success, "On (NFSPSHDReflections). Higher-resolution car reflections in races.", "Turn off",
+                m_cardHdReflections.Set(StatusLevel.Ok, "On", "NFSPSHDReflections increases vehicle reflection resolution.", "Turn off",
                     () => Run("Turning HD reflections off...", () => Downloads.RemoveHdReflections(m_gameDir)));
             else
-                m_rowHdReflections.Set(Ui.Idle, "Off. Cars use the game's built-in 256 px reflections.", "Turn on",
+                m_cardHdReflections.Set(StatusLevel.Neutral, "Off", "Using ProStreet's built-in 256 px vehicle reflections.", "Turn on",
                     () => Run("Turning HD reflections on...", () => Downloads.InstallHdReflections(m_gameDir, true)));
 
-            // Texture packs: unpacked into scripts, where the client swaps them in.
             List<TexturePacks.Pack> packs = TexturePacks.Installed(m_gameDir);
             if (packs.Count == 0)
-                m_rowTextures.Set(Ui.Idle, "None. Add a TexMod pack (.tpf) to change how the game looks.", "Add pack", AddTexturePack);
+                m_cardTextures.Set(StatusLevel.Neutral, "None", "Load TexMod (.tpf / .zip) texture packs without launching TexMod.", "Add pack", AddTexturePack);
             else
-                m_rowTextures.Set(Ui.Success, string.Join(", ", packs.Select(p => p.Name + " (" + p.Textures + " textures)")), "Manage", ManageTexturePacks);
+                m_cardTextures.Set(StatusLevel.Ok, packs.Count + " active", string.Join(", ", packs.Select(p => p.Name + " (" + p.Textures + ")")), "Manage", ManageTexturePacks);
 
-            // DXVK: its d3d9.dll next to nfs.exe. One from something else is left alone.
             if (Dxvk.IsInstalled(m_gameDir))
-                m_rowDxvk.Set(Ui.Success, "On (" + Dxvk.InstalledVersion(m_gameDir) + "). The game draws through Vulkan, so ReShade's Vulkan version works with it.", "Turn off",
+                m_cardDxvk.Set(StatusLevel.Ok, "On", "DXVK (" + Dxvk.InstalledVersion(m_gameDir) + ") translating DirectX 9 to Vulkan.", "Turn off",
                     () => Run("Turning DXVK off...", () => Dxvk.Remove(m_gameDir)));
             else if (Dxvk.HasOtherDll(m_gameDir))
-                m_rowDxvk.Set(Ui.Warning, "Another d3d9.dll is in the game folder, such as ReShade for DirectX 9. Remove it to use DXVK.");
+                m_cardDxvk.Set(StatusLevel.Warn, "Custom d3d9", "Another d3d9.dll (e.g. DX9 ReShade) is next to nfs.exe. Remove it to use DXVK.");
             else
-                m_rowDxvk.Set(Ui.Idle, "Off. The game draws through DirectX 9. DXVK needs a graphics card and driver with current Vulkan support.", "Turn on",
+                m_cardDxvk.Set(StatusLevel.Neutral, "Off", "Using native DirectX 9. Enable DXVK for Vulkan rendering.", "Turn on",
                     () => Run("Downloading DXVK...", () => Dxvk.Install(m_gameDir)));
 
             if (OperatingSystem.IsWindows())
             {
                 bool inSteam = m_steam != null && exe != null && m_steam.HasShortcut(exe);
-                if (m_steam == null) m_rowSteam.Set(Ui.Idle, "Steam not found (optional)");
-                else if (inSteam) m_rowSteam.Set(Ui.Success, "In your Steam library");
-                else m_rowSteam.Set(Ui.Idle, "Not in your Steam library (optional)", "Add", () => AddToSteam(true));
+                if (m_steam == null) m_cardSteam.Set(StatusLevel.Neutral, "Optional", "Steam was not found on this PC.");
+                else if (inSteam) m_cardSteam.Set(StatusLevel.Ok, "Added", "Shortcut added to your Steam library.");
+                else m_cardSteam.Set(StatusLevel.Neutral, "Not added", "Optional: launch via Steam for overlay and controller profiles.", "Add shortcut", () => AddToSteam(true));
                 m_steamPlay.IsVisible = m_steam != null && exe != null;
                 m_steamPlay.Content = inSteam ? "Play via Steam" : "Add to Steam";
             }
             else
             {
-                if (m_steam == null) m_rowSteam.Set(Ui.Danger, "Steam isn't installed. Install it from your distribution, start it once and sign in.");
+                if (m_steam == null) m_cardSteam.Set(StatusLevel.Error, "Missing", "Install Steam, start it once and sign in.");
                 else if (exe != null && m_steam.HasShortcut(exe))
                 {
                     string tool = m_steam.CompatToolOf(Steam.ShortcutAppId(exe));
-                    if (tool != null) m_rowSteam.Set(Ui.Success, "In your Steam library, with " + (m_steam.ProtonTools().FirstOrDefault(t => t.Name == tool)?.DisplayName ?? tool));
-                    else m_rowSteam.Set(Ui.Warning, "In your Steam library, but Proton isn't turned on for it", "Fix", () => AddToSteam());
+                    if (tool != null) m_cardSteam.Set(StatusLevel.Ok, "Ready", "In Steam library with " + (m_steam.ProtonTools().FirstOrDefault(t => t.Name == tool)?.DisplayName ?? tool) + ".");
+                    else m_cardSteam.Set(StatusLevel.Warn, "No Proton", "Shortcut exists in Steam, but Proton is not enabled for it.", "Enable Proton", () => AddToSteam());
                 }
-                else m_rowSteam.Set(Ui.Warning, "Not in your Steam library yet", "Add", () => AddToSteam());
+                else
+                {
+                    m_cardSteam.Set(StatusLevel.Warn, "Not added", "Add OpenProStreet to Steam so it runs with Proton.", "Add to Steam", () => AddToSteam());
+                }
             }
 
             string fusion = Game.FindFile(Scripts, "NFSProStreet.FusionFix.asi"), rpc = Game.FindFile(Scripts, "ProStreetRPC.asi");
-            if (fusion != null) m_rowConflicts.Set(Ui.Warning, "Fusion Fix doesn't work together with the client.", "Disable", () => Disable(fusion));
-            else if (rpc != null) m_rowConflicts.Set(Ui.Warning, "ProStreetRPC is the client's old version. Both together break the game.", "Disable", () => Disable(rpc));
-            else m_rowConflicts.Set(Ui.Success, "None found");
+            m_conflictPath = fusion ?? rpc;
+            m_conflictBanner.IsVisible = m_conflictPath != null;
+            if (fusion != null)
+            {
+                m_conflictBannerText.Text = "NFSProStreet.FusionFix.asi conflicts with OpenProStreetClient and causes crashes or broken menus.";
+                m_conflictDisableBtn.Content = "Disable FusionFix";
+            }
+            else if (rpc != null)
+            {
+                m_conflictBannerText.Text = "ProStreetRPC.asi is an older standalone plugin that conflicts with OpenProStreetClient.";
+                m_conflictDisableBtn.Content = "Disable ProStreetRPC";
+            }
+
+            bool cardsEnabled = !m_busy;
+            foreach (ComponentCard c in new[] { m_cardGame, m_cardLoader, m_cardMultiFix, m_cardClient, m_cardControllers, m_cardHdReflections, m_cardTextures, m_cardDxvk, m_cardSteam })
+                c.ActionEnabled = cardsEnabled;
+            if (m_conflictDisableBtn != null) m_conflictDisableBtn.IsEnabled = cardsEnabled;
 
             if (OperatingSystem.IsWindows() && !Game.IsWritable(m_gameDir))
             {
@@ -440,6 +662,8 @@ namespace OpenProStreetLauncher
             else
             {
                 m_admin.IsVisible = false;
+                if (!m_busy && m_status.Text.StartsWith("Game folder is read-only", StringComparison.Ordinal))
+                    SetStatus("Ready to launch");
             }
         }
 
@@ -451,16 +675,15 @@ namespace OpenProStreetLauncher
             string installedBranch = Downloads.FeatureBranchOf(installedFeatureBuild);
             string text;
             if (installedFeatureBuild != null && featureBranch)
-                text = "Feature build " + installedFeatureBuild + " is installed and updates come from branch '" + branch + "'.";
+                text = "Feature build " + installedFeatureBuild + " is active (branch '" + branch + "').";
             else if (installedFeatureBuild != null)
-                text = "Feature build " + installedFeatureBuild + (installedBranch != null ? " (branch '" + installedBranch + "')" : "") + " is installed, but updates are set to stable master.";
+                text = "Feature build " + installedFeatureBuild + (installedBranch != null ? " ('" + installedBranch + "')" : "") + " is installed while update channel is master.";
             else
-                text = "Updates come from experimental branch '" + branch + "' instead of stable master.";
-            m_branchBannerText.Text = text + " Feature builds may be unstable or blocked by the server.";
+                text = "Update channel is set to experimental branch '" + branch + "'.";
+            m_branchBannerText.Text = text + " Feature builds may be unstable or blocked by production servers.";
             m_returnToMaster.IsEnabled = !m_busy;
         }
 
-        // One click back to stable: switch the update branch to master and install master's newest release.
         async Task ReturnToMaster()
         {
             if (m_busy) return;
@@ -472,19 +695,8 @@ namespace OpenProStreetLauncher
                 m_clientBranchNote.Foreground = Ui.Idle;
                 m_clientBranchNote.Text = "Active branch: master";
             }
-            m_updateOffered = true; // installing right away, so no "update available" prompt on top
-            m_latestFailed = false;
-            m_latest = null;
-            try { m_latest = await Task.Run(() => Downloads.LatestClient("master")); }
-            catch (Exception e)
-            {
-                m_latestFailed = true;
-                RefreshHome();
-                await Dialog.Show(this, "Couldn't reach OneDev", "Updates are set back to master, but the newest release couldn't be loaded: " + e.Message);
-                return;
-            }
-            if (Game.IsGameDir(m_gameDir) && await EnsureWritable())
-                await InstallClient(Game.FindFile(Scripts, Game.ClientAsi) != null);
+            m_updateOffered = true;
+            await InstallClient(true);
             RefreshHome();
         }
 
@@ -508,7 +720,6 @@ namespace OpenProStreetLauncher
                 await InstallClient(true);
         }
 
-        // Offers the launcher's own new release, the same thing "openprostreet-launcher update" does.
         async Task CheckLauncherUpdate()
         {
             Build build;
@@ -538,7 +749,6 @@ namespace OpenProStreetLauncher
             Build build = m_latest ?? Downloads.LatestClient(LauncherSettings.ClientBranch);
             m_latest = build;
             Downloads.InstallClient(Scripts, build, replace);
-            // Controller support and HD reflections that are on update with the client.
             if (Game.FindFile(Scripts, Game.XtendedInputAsi) != null) Downloads.InstallXtendedInput(m_gameDir, replace);
             if (Game.FindFile(Scripts, Game.HdReflectionsAsi) != null) Downloads.InstallHdReflections(m_gameDir, replace);
         });
@@ -586,6 +796,7 @@ namespace OpenProStreetLauncher
             m_play.IsEnabled = false;
             m_steamPlay.IsEnabled = false;
             if (m_admin != null) m_admin.IsEnabled = false;
+            UpdateFooterVisibility();
             try
             {
                 await Task.Run(work);
@@ -610,7 +821,6 @@ namespace OpenProStreetLauncher
             await Run("Unpacking the texture pack. A large one takes a moment...", () => TexturePacks.Install(m_gameDir, file));
         }
 
-        // The installed packs, each with a way to remove it, and a way to add another.
         async Task ManageTexturePacks()
         {
             Func<Task> next = null;
@@ -623,48 +833,66 @@ namespace OpenProStreetLauncher
                 WindowStartupLocation = WindowStartupLocation.CenterOwner,
                 ShowInTaskbar = false,
             };
-            StackPanel list = new StackPanel { Spacing = 12 };
+            StackPanel list = new StackPanel { Spacing = 8 };
             foreach (TexturePacks.Pack pack in TexturePacks.Installed(m_gameDir))
             {
                 string name = pack.Name;
                 Grid row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-                StackPanel text = Ui.Stack(2, Ui.Text(name, "strong"),
-                    Ui.Text(pack.Textures + " textures, " + (pack.Bytes / (1024 * 1024)) + " MB", "small"));
+                StackPanel text = Ui.Stack(2, Ui.Text(name, "row-text"),
+                    Ui.Text(pack.Textures + " textures · " + Math.Max(1, pack.Bytes / (1024 * 1024)) + " MB", "compact-hint"));
                 text.VerticalAlignment = VerticalAlignment.Center;
                 row.Children.Add(text);
-                Button remove = Ui.Button("Remove", false, () =>
+                Button remove = Ui.DangerButton("Remove", true, () =>
                 {
                     next = () => Run("Removing the texture pack...", () => TexturePacks.Remove(m_gameDir, name));
                     w.Close();
                 });
                 Grid.SetColumn(remove, 1);
                 row.Children.Add(remove);
-                list.Children.Add(row);
+                Border item = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(12, 10),
+                    Child = row,
+                };
+                Ui.Bind(item, Border.BackgroundProperty, "Surface2Brush");
+                Ui.Bind(item, Border.BorderBrushProperty, "DividerBrush");
+                list.Children.Add(item);
             }
-            StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right };
-            buttons.Children.Add(Ui.Button("Add pack", false, () => { next = AddTexturePack; w.Close(); }));
-            buttons.Children.Add(Ui.Button("Close", true, () => w.Close()));
-            w.Content = new Border
+            Grid buttons = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,10,Auto"), HorizontalAlignment = HorizontalAlignment.Right };
+            Button addBtn = Ui.Button("Add pack...", false, () => { next = AddTexturePack; w.Close(); });
+            Button closeBtn = Ui.Button("Close", true, () => w.Close());
+            addBtn.MinWidth = 100;
+            closeBtn.MinWidth = 88;
+            buttons.Children.Add(addBtn);
+            Grid.SetColumn(closeBtn, 2);
+            buttons.Children.Add(closeBtn);
+
+            Border outer = new Border
             {
-                Padding = new Thickness(28),
-                Child = Ui.Stack(16, Ui.Text("Texture packs", "strong"),
-                    Ui.Text("When two packs change the same texture, the one later in the alphabet wins. Changes show the next time the game starts.", "small"),
+                Padding = new Thickness(20),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Child = Ui.Stack(14, Ui.Text("Texture packs", "card-title"),
+                    Ui.Text("When two packs replace the same texture, the one later in the alphabet wins. Changes apply next launch.", "compact"),
                     list, buttons),
             };
+            Ui.Bind(outer, Border.BackgroundProperty, "Surface1Brush");
+            Ui.Bind(outer, Border.BorderBrushProperty, "DividerBrush");
+            w.Content = outer;
             await w.ShowDialog(this);
             if (next != null) await next();
         }
 
-        // Linux: deletes the launcher's prefix with the game in it, so it can be installed again
-        // from the Install page. Only offered for a game the launcher installed into its prefix.
         async Task UninstallGame()
         {
             if (m_busy || !OperatingSystem.IsLinux() || !GameUninstall.IsInLauncherPrefix(m_gameDir)) return;
             string prefix = LauncherSettings.PrefixDir;
             if (!await Dialog.Ask(this, "Uninstall the game",
                     "This deletes " + prefix + ": the game, every mod and file in its folder, the client's settings and saved login, and the prefix's Windows settings. " +
-                    "If the game is running, it's closed. The Steam entry stays, and installing again from the Install page uses it." +
-                    "\n\nThis can't be undone.", "Uninstall", "Cancel"))
+                    "If the game is running, it's closed. The Steam entry stays, and installing again from Disc Install uses it." +
+                    "\n\nThis can't be undone.", "Uninstall", "Cancel", true))
                 return;
             ProtonTool tool = m_steam?.ProtonTools().FirstOrDefault();
             bool done = false;
@@ -677,7 +905,7 @@ namespace OpenProStreetLauncher
             m_gameDir = null;
             SetStatus("");
             ShowPage(m_homePage);
-            await Dialog.Show(this, "Game uninstalled", "The prefix is gone. Install the game again from the Install page.");
+            await Dialog.Show(this, "Game uninstalled", "The prefix is gone. Install the game again from Disc Install.");
         }
 
         async Task<string> PickFile(string title, params string[] patterns)
@@ -703,7 +931,9 @@ namespace OpenProStreetLauncher
             }
             m_gameDir = dir.TrimEnd('/', '\\');
             LauncherSettings.GameDir = m_gameDir;
-            ShowPage(m_homePage);
+            if (m_page.Content == m_settingsPage) LoadSettings();
+            else if (m_page.Content == m_modsPage) RefreshMods();
+            RefreshHome();
         }
 
         async Task ReplaceExe()
@@ -725,8 +955,6 @@ namespace OpenProStreetLauncher
             });
         }
 
-        // Adds the game to Steam. On Linux, ensures Proton is turned on. Steam has to be closed for that;
-        // with restartSteam it's started again afterwards, if it was running.
         async Task<bool> AddToSteam(bool restartSteam = false)
         {
             if (m_steam == null)
@@ -768,7 +996,7 @@ namespace OpenProStreetLauncher
                 if (restartSteam && wasRunning)
                 {
                     try { m_steam.Start(); }
-                    catch (Exception) { } // the shortcut is there either way, and Steam can be started by hand
+                    catch (Exception) { }
                 }
             }
             return ok;
@@ -784,12 +1012,11 @@ namespace OpenProStreetLauncher
             return closed;
         }
 
-        // The logo as a file, for the Steam library entry.
         static string IconFile()
         {
             try
             {
-                string file = System.IO.Path.Combine(LauncherSettings.DataDir, "icon.png");
+                string file = Path.Combine(LauncherSettings.DataDir, "icon.png");
                 Directory.CreateDirectory(LauncherSettings.DataDir);
                 using Stream s = AssetLoader.Open(new Uri("avares://OpenProStreetLauncher/assets/logo.png"));
                 using FileStream f = File.Create(file);
@@ -837,7 +1064,6 @@ namespace OpenProStreetLauncher
             catch (Exception e) { await Dialog.Show(this, "Couldn't start Steam", e.Message); }
         }
 
-        // The Steam button on Windows: adds the shortcut, or starts the game through it.
         async Task SteamPlay()
         {
             string exe = Game.ExePath(m_gameDir);
@@ -859,86 +1085,101 @@ namespace OpenProStreetLauncher
             catch (Exception e) { await Dialog.Show(this, "Couldn't start Steam", e.Message); }
         }
 
-        // ---- Install from disc ----
+        // ---- Install from disc (Linux) ----
 
         Control BuildInstall()
         {
             StackPanel page = Page();
-            page.Children.Add(Ui.Text("Install from your disc", "title"));
-            page.Children.Add(Spaced(Ui.Text("The game's own installer runs in Proton, like on Windows: click through it and enter your CD key. The launcher then adds the patch, your nfs.exe, the ASI loader, MultiFix and the client, and puts the game in your Steam library."), 8, 28));
+            page.Spacing = 14;
+            page.Children.Add(Ui.Stack(4,
+                Ui.Text("Disc Install & Proton", "h1"),
+                Ui.Text("Install from your DVD image inside Proton, patch to 1.1, add OpenProStreet plugins, and create the Steam shortcut.", "subtitle")));
 
             m_iso = PathBox();
             m_patch = PathBox();
             m_nocd = PathBox();
-            m_nocdNote = Ui.Text("", "small");
-            page.Children.Add(Field("Disc image", m_iso, "Your game DVD as an .iso file.", async () =>
-            {
-                string f = await PickFile("Disc image", "*.iso", "*.ISO");
-                if (f != null) m_iso.Text = f;
-            }));
-            page.Children.Add(Field("1.1 patch (optional)", m_patch, "The official 1.1 patch's .exe. Leave it empty if your disc already has 1.1.", async () =>
-            {
-                string f = await PickFile("1.1 patch", "*.exe", "*.EXE");
-                if (f != null) m_patch.Text = f;
-            }));
-            page.Children.Add(Field("nfs.exe 1.1", m_nocd, "The unpacked 1.1 No-CD exe, which replaces the installed one. The \"Battery\" one works.", async () =>
-            {
-                string f = await PickFile("nfs.exe version 1.1", "*.exe", "*.EXE");
-                if (f == null) return;
-                m_nocd.Text = f;
-                bool ok = Game.IsSupportedExe(f);
-                m_nocdNote.Text = ok ? "This is the supported 1.1 exe." : "This isn't the unpacked 1.1 exe the client needs.";
-                m_nocdNote.Foreground = ok ? Ui.Success : Ui.Danger;
-            }));
-            page.Children.Add(Spaced(m_nocdNote, -12, 20));
+            m_nocdNote = Ui.Text("", "compact-hint");
+            m_nocdNote.IsVisible = false;
 
             m_tool = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-            page.Children.Add(Ui.Stack(8, Ui.Micro("Proton"), m_tool));
-
-            m_installButton = Ui.Button("Install", true, async () => await Install());
+            m_installButton = Ui.Button("Start installation", true, async () => await Install());
             m_installButton.HorizontalAlignment = HorizontalAlignment.Right;
-            page.Children.Add(Spaced(m_installButton, 28, 0));
 
-            m_stepText = Ui.Text("", "strong");
+            Border installerCard = Ui.SectionCard("Install from disc image", Icons.Download,
+                Field("Disc image (.iso)", m_iso, "Your Need for Speed: ProStreet game DVD as an .iso file.", async () =>
+                {
+                    string f = await PickFile("Disc image", "*.iso", "*.ISO");
+                    if (f != null) m_iso.Text = f;
+                }),
+                Field("1.1 patch (optional)", m_patch, "Official 1.1 patch .exe. Leave blank if your disc is already patched.", async () =>
+                {
+                    string f = await PickFile("1.1 patch", "*.exe", "*.EXE");
+                    if (f != null) m_patch.Text = f;
+                }),
+                Field("nfs.exe 1.1 (No-CD)", m_nocd, "Unpacked 1.1 No-CD executable (the \"Battery\" release works).", async () =>
+                {
+                    string f = await PickFile("nfs.exe version 1.1", "*.exe", "*.EXE");
+                    if (f == null) return;
+                    m_nocd.Text = f;
+                    bool ok = Game.IsSupportedExe(f);
+                    m_nocdNote.IsVisible = true;
+                    m_nocdNote.Text = ok ? "Verified: supported 1.1 executable." : "This isn't the unpacked 1.1 executable OpenProStreet needs.";
+                    m_nocdNote.Foreground = ok ? Ui.Success : Ui.Danger;
+                }),
+                m_nocdNote,
+                Ui.Stack(6, Ui.Text("Proton version", "field-label"), m_tool),
+                Spaced(m_installButton, 6, 0));
+
+            m_stepText = Ui.Text("Waiting to start", "row-text");
             m_progress = new ProgressBar { Minimum = 0, Maximum = 1, IsVisible = false };
             m_stepLog = new StackPanel { Spacing = 6 };
-            m_installNote = Ui.Text("", "small");
-            page.Children.Add(Spaced(Ui.Stack(10, m_stepText, m_progress, m_stepLog, m_installNote), 24, 0));
-
-            page.Children.Add(Spaced(new Border { Height = 1, Background = Ui.Line }, 28, 28));
-            page.Children.Add(Ui.Text("Run an .exe in the prefix", "title"));
-            page.Children.Add(Spaced(Ui.Text("Launch a Windows tool such as a savegame editor or patcher inside the game's Proton prefix, using the Proton version selected above."), 8, 20));
-            m_extExe = PathBox();
-            m_extExeNote = Ui.Text("", "small");
-            page.Children.Add(Field("Program (.exe)", m_extExe, "Choose any Windows .exe to run inside the game's Proton prefix.", async () =>
-            {
-                string f = await PickFile("Windows program", "*.exe", "*.EXE");
-                if (f != null)
+            m_installNote = Ui.Text("", "compact");
+            m_installLogCard = Ui.MonitorCard("Installation progress", Icons.Terminal, null,
+                new Border
                 {
-                    m_extExe.Text = f;
-                    m_extExeNote.Text = "";
-                }
-            }));
+                    Padding = new Thickness(14),
+                    Child = Ui.Stack(10, m_stepText, m_progress, m_stepLog, m_installNote),
+                });
+            m_installLogCard.IsVisible = false;
+
+            m_extExe = PathBox();
+            m_extExeNote = Ui.Text("", "compact");
             m_runExeButton = Ui.Button("Run in prefix", false, async () => await RunExternalExe());
             m_runExeButton.HorizontalAlignment = HorizontalAlignment.Right;
-            page.Children.Add(Spaced(m_runExeButton, 8, 0));
-            page.Children.Add(Spaced(m_extExeNote, 12, 0));
-            return page;
+
+            Border toolCard = Ui.SectionCard("Run a Windows tool in prefix", Icons.Terminal,
+                Ui.Text("Launch a Windows utility such as a save editor inside the game's Proton prefix using the Proton build chosen above.", "compact"),
+                Field("Windows program (.exe)", m_extExe, "Choose any .exe file to run in the game's Wine/Proton prefix.", async () =>
+                {
+                    string f = await PickFile("Windows program", "*.exe", "*.EXE");
+                    if (f != null)
+                    {
+                        m_extExe.Text = f;
+                        m_extExeNote.Text = "";
+                    }
+                }),
+                m_runExeButton,
+                m_extExeNote);
+
+            page.Children.Add(installerCard);
+            page.Children.Add(m_installLogCard);
+            page.Children.Add(toolCard);
+            return ScrollablePage(page);
         }
 
         static TextBox PathBox() => new TextBox { IsReadOnly = true, Watermark = "Not chosen" };
 
         static Control Field(string label, TextBox box, string hint, Func<Task> choose)
         {
-            Grid row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            Grid row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,Auto") };
             row.Children.Add(box);
-            Button b = Ui.Button("Choose", false, async () => await choose());
-            b.Margin = new Thickness(12, 0, 0, 0);
-            Grid.SetColumn(b, 1);
+            Button b = Ui.Button("Browse...", false, async () => await choose());
+            b.MinHeight = 32;
+            b.Height = 32;
+            b.FontSize = 13;
+            Grid.SetColumn(b, 2);
             row.Children.Add(b);
-            StackPanel p = Ui.Stack(8, Ui.Micro(label), row, Ui.Text(hint, "small"));
-            p.Margin = new Thickness(0, 0, 0, 20);
-            return p;
+            return Ui.Stack(6, Ui.Text(label, "field-label"), row, Ui.Text(hint, "compact-hint"));
         }
 
         void RefreshTools()
@@ -954,7 +1195,7 @@ namespace OpenProStreetLauncher
         {
             StackPanel line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
             line.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = dot, VerticalAlignment = VerticalAlignment.Center });
-            line.Children.Add(Ui.Text(text, "small"));
+            line.Children.Add(Ui.Text(text, "compact"));
             m_stepLog.Children.Add(line);
         }
 
@@ -976,6 +1217,7 @@ namespace OpenProStreetLauncher
 
             InstallPlan plan = new InstallPlan { IsoPath = m_iso.Text, PatchPath = string.IsNullOrEmpty(m_patch.Text) ? null : m_patch.Text, NoCdPath = m_nocd.Text, Tool = tool };
             m_busy = true;
+            m_installLogCard.IsVisible = true;
             m_installButton.IsEnabled = false;
             if (m_runExeButton != null) m_runExeButton.IsEnabled = false;
             m_stepLog.Children.Clear();
@@ -1008,7 +1250,7 @@ namespace OpenProStreetLauncher
                     current = null;
                     m_progress.IsVisible = false;
                     m_stepText.Text = "Installed";
-                    m_installNote.Text = added ? "Everything's in place. Go to Home and press Play." : "Installed. Add it to Steam from Home when you're ready.";
+                    m_installNote.Text = added ? "Everything's in place. Go to Dashboard and press Play." : "Installed. Add it to Steam from Dashboard when you're ready.";
                 });
             }
             catch (Exception e)
@@ -1027,6 +1269,7 @@ namespace OpenProStreetLauncher
                 m_busy = false;
                 m_installButton.IsEnabled = true;
                 if (m_runExeButton != null) m_runExeButton.IsEnabled = true;
+                RefreshHome();
             }
         }
 
@@ -1088,63 +1331,64 @@ namespace OpenProStreetLauncher
             }
         }
 
-        // ---- Mods ----
+        // ---- Mods (Card Grid) ----
 
-        sealed class ModRow : Border
+        sealed class ModCard : Border
         {
-            readonly Ellipse m_dot = new Ellipse { Width = 8, Height = 8, Fill = Ui.Idle, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(22, 20, 16, 0) };
-            readonly TextBlock m_status = Ui.Text("", "small");
+            readonly TextBlock m_statusText;
+            readonly Border m_statusPill;
             readonly Button m_download, m_install, m_remove;
 
             public ModPack Pack { get; }
 
-            public ModRow(ModPack pack, bool last, Action<ModPack> onDownload, Func<ModPack, Task> onInstall, Func<ModPack, Task> onRemove)
+            public ModCard(ModPack pack, Action<ModPack> onDownload, Func<ModPack, Task> onInstall, Func<ModPack, Task> onRemove)
             {
                 Pack = pack;
-                TextBlock title = Ui.Text(pack.Name, "strong");
-                TextBlock creator = Ui.Text("by " + pack.Creator, "small");
-                creator.Foreground = Ui.Idle;
-                creator.VerticalAlignment = VerticalAlignment.Bottom;
-                StackPanel heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                heading.Children.Add(title);
-                heading.Children.Add(creator);
+                Classes.Add("card");
+                Padding = new Thickness(16);
 
-                TextBlock summary = Ui.Text(pack.Summary, "small");
-                TextBlock urlText = Ui.Text(pack.Url, "micro");
-                urlText.Foreground = Ui.Idle;
-                m_status.Foreground = Ui.Idle;
+                TextBlock title = Ui.Text(pack.Name, "card-title");
+                title.VerticalAlignment = VerticalAlignment.Center;
+                m_statusPill = Ui.StatusPill(out m_statusText, "Available", "Surface3Brush", "TextSecondaryBrush");
 
-                StackPanel info = Ui.Stack(3, heading, summary, urlText, m_status);
-                info.Margin = new Thickness(0, 12, 16, 12);
-                Grid.SetColumn(info, 1);
+                Grid head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+                head.Children.Add(title);
+                Grid.SetColumn(m_statusPill, 1);
+                head.Children.Add(m_statusPill);
 
-                m_download = CompactButton("Download", () => onDownload(pack));
-                m_install = CompactButton("Install...", async () => await onInstall(pack));
-                m_remove = CompactButton("Remove", async () => await onRemove(pack));
+                Border kindChip = new Border
+                {
+                    Child = Ui.Text(pack.Kind == ModKind.RimPack ? "Rim Pack" : "Car Pack", "badge"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                kindChip.Classes.Add("chip");
+                TextBlock creator = Ui.Text("by " + pack.Creator, "compact-hint");
+                creator.VerticalAlignment = VerticalAlignment.Center;
+                StackPanel meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                meta.Children.Add(kindChip);
+                meta.Children.Add(creator);
+
+                TextBlock summary = Ui.Text(pack.Summary, "compact");
+                TextBlock url = Ui.Text(pack.Url, "mono");
+                url.TextTrimming = TextTrimming.CharacterEllipsis;
+                ToolTip.SetTip(url, pack.Url);
+
+                m_download = Ui.CompactButton("Download", false, () => onDownload(pack));
+                m_install = Ui.CompactButton("Install...", true, () => _ = onInstall(pack));
+                m_remove = Ui.DangerButton("Remove", true, () => _ = onRemove(pack));
                 m_remove.IsVisible = false;
 
-                StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 12, 20, 12) };
+                StackPanel actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 0) };
                 actions.Children.Add(m_download);
                 actions.Children.Add(m_install);
                 actions.Children.Add(m_remove);
-                Grid.SetColumn(actions, 2);
 
-                Grid g = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
-                g.Children.Add(m_dot);
-                g.Children.Add(info);
-                g.Children.Add(actions);
-
-                Child = g;
-                BorderBrush = Ui.Line;
-                BorderThickness = last ? new Thickness(0) : new Thickness(0, 0, 0, 1);
-            }
-
-            static Button CompactButton(string text, Action click)
-            {
-                Button b = Ui.Button(text, false, click);
-                b.Padding = new Thickness(14, 7);
-                b.MinHeight = 34;
-                return b;
+                DockPanel dock = new DockPanel { LastChildFill = true };
+                StackPanel top = Ui.Stack(8, head, meta, summary, url);
+                DockPanel.SetDock(actions, Dock.Bottom);
+                dock.Children.Add(actions);
+                dock.Children.Add(top);
+                Child = dock;
             }
 
             public void Update(ModInstallStatus st, bool canInstall)
@@ -1153,27 +1397,24 @@ namespace OpenProStreetLauncher
                 m_remove.IsEnabled = canInstall;
                 if (st.Installed)
                 {
-                    m_dot.Fill = Ui.Success;
                     string countLabel = Pack.Kind == ModKind.RimPack ? "asset pack" : st.InstalledCount + "/" + st.TotalCount + " cars";
-                    m_status.Text = "Installed (" + countLabel + ", " + Math.Max(1, st.Bytes / (1024 * 1024)) + " MB)";
-                    m_status.Foreground = Ui.Success;
+                    Ui.SetPill(m_statusPill, m_statusText, "Installed · " + Math.Max(1, st.Bytes / (1024 * 1024)) + " MB (" + countLabel + ")", StatusLevel.Ok);
                     m_install.Content = "Reinstall...";
+                    m_install.Classes.Set("primary", false);
                     m_remove.IsVisible = true;
                 }
                 else if (st.Partial)
                 {
-                    m_dot.Fill = Ui.Warning;
-                    m_status.Text = "Partially installed (" + st.InstalledCount + "/" + st.TotalCount + " cars found)";
-                    m_status.Foreground = Ui.Warning;
+                    Ui.SetPill(m_statusPill, m_statusText, "Partial " + st.InstalledCount + "/" + st.TotalCount, StatusLevel.Warn);
                     m_install.Content = "Install...";
+                    m_install.Classes.Set("primary", true);
                     m_remove.IsVisible = true;
                 }
                 else
                 {
-                    m_dot.Fill = Ui.Idle;
-                    m_status.Text = "Not installed";
-                    m_status.Foreground = Ui.Idle;
+                    Ui.SetPill(m_statusPill, m_statusText, "Not installed", StatusLevel.Neutral);
                     m_install.Content = "Install...";
+                    m_install.Classes.Set("primary", true);
                     m_remove.IsVisible = false;
                 }
             }
@@ -1188,46 +1429,41 @@ namespace OpenProStreetLauncher
         Control BuildMods()
         {
             StackPanel page = Page();
-            page.Children.Add(Ui.Text("Mods", "title"));
-            page.Children.Add(Spaced(Ui.Text("Open a mod page to download the archive, then choose the downloaded file here to extract and install it cleanly for OpenProStreet's runtime MODS loader without executing any third-party installers."), 8, 24));
+            page.Spacing = 14;
 
-            m_modsFolder = Ui.Text("", "strong");
-            Button openFolder = Ui.Button("Open folder", false, OpenModsFolder);
-            Grid folderRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            folderRow.Children.Add(Ui.Stack(6, Ui.Micro("Target mods folder"), m_modsFolder));
+            Button openFolder = Ui.CompactButton("Open folder", false, OpenModsFolder);
             openFolder.VerticalAlignment = VerticalAlignment.Center;
+
+            Grid head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            head.Children.Add(Ui.Stack(4,
+                Ui.Text("Mods", "h1"),
+                Ui.Text("Download curated car and rim packs, then select the archive here to extract cleanly into OpenProStreet's runtime MODS loader.", "subtitle")));
             Grid.SetColumn(openFolder, 1);
-            folderRow.Children.Add(openFolder);
-            page.Children.Add(folderRow);
+            head.Children.Add(openFolder);
+            page.Children.Add(head);
 
-            page.Children.Add(Spaced(Ui.Micro("Supported mods"), 28, 12));
+            m_modsFolder = Ui.Text("", "mono");
+            page.Children.Add(Ui.SourceChip(Icons.Folder, "MODS folder:", m_modsFolder));
 
-            m_modRows.Clear();
-            StackPanel listPanel = new StackPanel();
-            for (int i = 0; i < Mods.Catalog.Length; i++)
-            {
-                bool last = i == Mods.Catalog.Length - 1;
-                var row = new ModRow(Mods.Catalog[i], last, OpenModPage, InstallMod, RemoveMod);
-                m_modRows.Add(row);
-                listPanel.Children.Add(row);
-            }
-            Border listBorder = new Border { Child = listPanel };
-            listBorder.Classes.Add("list");
-            page.Children.Add(listBorder);
+            m_modCards.Clear();
+            foreach (ModPack pack in Mods.Catalog)
+                m_modCards.Add(new ModCard(pack, OpenModPage, InstallMod, RemoveMod));
+            page.Children.Add(TwoColumnGrid(m_modCards.Cast<Control>().ToArray()));
 
             m_modsProgress = new ProgressBar { IsIndeterminate = true, IsVisible = false };
-            m_modsNote = Ui.Text("", "small");
-            page.Children.Add(Spaced(Ui.Stack(10, m_modsProgress, m_modsNote), 20, 0));
-            return page;
+            m_modsNote = Ui.Text("", "compact");
+            page.Children.Add(Ui.Stack(8, m_modsProgress, m_modsNote));
+            return ScrollablePage(page);
         }
 
         void RefreshMods()
         {
             string target = Mods.DefaultInstallDir(m_gameDir);
             bool canInstall = !string.IsNullOrEmpty(target);
-            m_modsFolder.Text = canInstall ? target : "Set up or choose your game folder on Home / Install first";
-            foreach (ModRow row in m_modRows)
-                row.Update(Mods.StatusOf(row.Pack, m_gameDir), !m_busy && canInstall);
+            m_modsFolder.Text = canInstall ? target : "Set up or choose your game folder on Dashboard first";
+            ToolTip.SetTip(m_modsFolder, target ?? "");
+            foreach (ModCard card in m_modCards)
+                card.Update(Mods.StatusOf(card.Pack, m_gameDir), !m_busy && canInstall);
         }
 
         void OpenModPage(ModPack pack) => OpenExternal(pack.Url);
@@ -1286,7 +1522,7 @@ namespace OpenProStreetLauncher
             if (archive == null) return;
 
             m_busy = true;
-            foreach (ModRow row in m_modRows) row.SetBusy(true, false);
+            foreach (ModCard card in m_modCards) card.SetBusy(true, false);
             m_modsProgress.IsVisible = true;
             m_modsNote.Foreground = Ui.Idle;
             m_modsNote.Text = "Preparing " + pack.Name + "...";
@@ -1322,11 +1558,11 @@ namespace OpenProStreetLauncher
         async Task RemoveMod(ModPack pack)
         {
             if (m_busy) return;
-            if (!await Dialog.Ask(this, "Remove " + pack.Name, "Delete the extracted " + pack.Name + " files from OpenProStreet's MODS folder? Vanilla game files stay untouched.", "Remove", "Cancel"))
+            if (!await Dialog.Ask(this, "Remove " + pack.Name, "Delete the extracted " + pack.Name + " files from OpenProStreet's MODS folder? Vanilla game files stay untouched.", "Remove", "Cancel", true))
                 return;
 
             m_busy = true;
-            foreach (ModRow row in m_modRows) row.SetBusy(true, false);
+            foreach (ModCard card in m_modCards) card.SetBusy(true, false);
             m_modsProgress.IsVisible = true;
             m_modsNote.Foreground = Ui.Idle;
             m_modsNote.Text = "Removing " + pack.Name + "...";
@@ -1350,102 +1586,232 @@ namespace OpenProStreetLauncher
             }
         }
 
-        // ---- Settings ----
+        // ---- Settings (Categorized Studio Layout) ----
 
         Control BuildSettings()
         {
-            StackPanel page = Page();
-            m_serverDefault = new RadioButton { Content = "OpenProStreet server (" + ClientSettings.DefaultAddress + ")", GroupName = "server" };
-            m_serverCustom = new RadioButton { Content = "Another server", GroupName = "server" };
-            m_serverLan = new RadioButton { Content = "Search my local network", GroupName = "server" };
-            m_useEaNation = new CheckBox { Content = "Use EA Nation online mode (friends, ranked matchmaking, leaderboards)" };
-            m_address = new TextBox { Watermark = "Address, like play.example.com" };
-            m_port = new TextBox { Watermark = "Port (" + ClientSettings.DefaultPort + ")", Width = 150 };
-            m_eaNationPort = new TextBox { Watermark = "FESL TCP port (" + ClientSettings.DefaultEaNationPort + ")", Width = 175 };
-            m_eaNationHttpPort = new TextBox { Watermark = "HTTP port (" + ClientSettings.DefaultEaNationHttpPort + ")", Width = 150, Margin = new Thickness(12, 0, 0, 0) };
-            m_serverDefault.IsCheckedChanged += (s, e) => UpdateServerInputs();
-            m_serverCustom.IsCheckedChanged += (s, e) => UpdateServerInputs();
-            m_serverLan.IsCheckedChanged += (s, e) => UpdateServerInputs();
-            m_useEaNation.IsCheckedChanged += (s, e) => UpdateServerInputs();
-            Grid custom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(28, 4, 0, 4) };
-            custom.Children.Add(m_address);
-            m_port.Margin = new Thickness(12, 0, 0, 0);
-            Grid.SetColumn(m_port, 1);
-            custom.Children.Add(m_port);
-            StackPanel onlinePorts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(28, 4, 0, 4) };
-            onlinePorts.Children.Add(m_eaNationPort);
-            onlinePorts.Children.Add(m_eaNationHttpPort);
+            m_catButtons.Clear();
+            m_catPanels.Clear();
+            m_catNeedsGame.Clear();
 
-            m_tank = new CheckBox { Content = "No tank slapper, so cars don't weave at high speed" };
-            m_speed = new CheckBox { Content = "No speed limiter, so top speed comes from the engine and gearing" };
-            m_borderless = new CheckBox { Content = "Borderless window that fills the screen" };
-            m_vibration = new CheckBox { Content = "No camera vibration" };
-            m_verbose = new CheckBox { Content = "Detailed log" };
-            m_colour = new CheckBox { Content = "Coloured console" };
-            m_dumpEvents = new CheckBox { Content = "Write the event catalog, for server admins" };
-
-            m_autoLogin = new CheckBox { Content = "Log in automatically when you open OpenProStreet" };
-            m_username = new TextBox { Watermark = "OpenProStreet name" };
-            m_password = new TextBox { Watermark = "Password", PasswordChar = '•' };
-            m_autoLogin.IsCheckedChanged += (s, e) => m_username.IsEnabled = m_password.IsEnabled = m_autoLogin.IsChecked == true;
-            Grid account = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Margin = new Thickness(28, 4, 0, 4) };
-            account.Children.Add(m_username);
-            m_password.Margin = new Thickness(12, 0, 0, 0);
-            Grid.SetColumn(m_password, 1);
-            account.Children.Add(m_password);
-            TextBlock accountNote = Ui.Text(OperatingSystem.IsWindows()
-                ? "The password is saved encrypted for your Windows user."
-                : "The password is saved in the game folder as you typed it.", "small");
-            accountNote.Margin = new Thickness(28, 0, 0, 0);
-
-            page.Children.Add(Section("Account", m_autoLogin, account, accountNote));
-            page.Children.Add(Section("Server", m_serverDefault, m_serverCustom, custom, onlinePorts, m_serverLan, m_useEaNation));
-            page.Children.Add(Section("Car fixes", m_tank, m_speed));
-            page.Children.Add(BuildGearboxSection());
-            m_console = new CheckBox { Content = "Show the console window, with MultiFix's and the client's log" };
-            m_uncap = new CheckBox { Content = "Uncap the frame rate in races (otherwise the game limits them to 30 fps)" };
-            page.Children.Add(Section("Display", m_borderless, m_vibration, m_uncap, m_console));
-            page.Children.Add(BuildOverlaySection());
-            page.Children.Add(BuildDiscordSection());
-            page.Children.Add(BuildAtmosphereSection());
-            page.Children.Add(BuildCameraSection());
-            page.Children.Add(Section("Advanced", m_verbose, m_colour, m_dumpEvents));
-            page.Children.Add(BuildUpdateBranchSection());
-            page.Children.Add(BuildDiagnosticsSection());
-            if (OperatingSystem.IsWindows())
+            StackPanel railList = new StackPanel { Spacing = 3 };
+            void AddCategory(string label, string iconData, Control panel, bool needsGame)
             {
-                m_installText = Ui.Text("", "small");
-                m_installText.TextWrapping = TextWrapping.Wrap;
-                m_installButton2 = Ui.Button("Install", false, async () => await InstallLauncher());
-                m_uninstallButton = Ui.Button("Uninstall", false, async () => await UninstallLauncher());
-                StackPanel installButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 8, 0, 0) };
-                installButtons.Children.Add(m_installButton2);
-                installButtons.Children.Add(m_uninstallButton);
-                page.Children.Add(Section("Launcher", m_installText, installButtons));
+                int index = m_catPanels.Count;
+                StackPanel content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9 };
+                content.Children.Add(Ui.Icon(iconData, 15, "TextSecondaryBrush"));
+                content.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+
+                Button btn = new Button { Content = content };
+                btn.Classes.Add("subnav");
+                btn.Click += (s, e) => SelectSettingsCategory(index);
+
+                m_catButtons.Add(btn);
+                m_catPanels.Add(panel);
+                m_catNeedsGame.Add(needsGame);
+                railList.Children.Add(btn);
+                panel.IsVisible = false;
             }
 
-            m_settingsNote = Ui.Text("", "small");
+            // 1. Online & Account
+            m_autoLogin = new CheckBox { Content = "Log in automatically when opening OpenProStreet" };
+            m_username = new TextBox { Watermark = "OpenProStreet username" };
+            m_password = new TextBox { Watermark = "Password", PasswordChar = '•' };
+            m_autoLogin.IsCheckedChanged += (s, e) => m_username.IsEnabled = m_password.IsEnabled = m_autoLogin.IsChecked == true;
+            Grid accountGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
+            accountGrid.Children.Add(Ui.Stack(5, Ui.Text("Username", "field-label"), m_username));
+            Control passField = Ui.Stack(5, Ui.Text("Password", "field-label"), m_password);
+            Grid.SetColumn(passField, 2);
+            accountGrid.Children.Add(passField);
+            TextBlock accountHint = Ui.Text(OperatingSystem.IsWindows()
+                ? "Encrypted with Windows DPAPI for your Windows user."
+                : "Saved in scripts/OpenProStreetClient.ini in your game folder.", "compact-hint");
+
+            m_serverMode = new SegmentedControl(new[] { "OpenProStreet (" + ClientSettings.DefaultAddress + ")", "Custom server", "Local LAN" });
+            m_serverMode.SelectionChanged += _ => UpdateServerInputs();
+            m_useEaNation = new CheckBox { Content = "Use EA Nation online mode (friends, ranked matchmaking, leaderboards)" };
+            m_useEaNation.IsCheckedChanged += (s, e) => UpdateServerInputs();
+
+            m_address = new TextBox { Watermark = "play.example.com" };
+            m_port = new TextBox { Watermark = ClientSettings.DefaultPort.ToString() };
+            m_eaNationPort = new TextBox { Watermark = ClientSettings.DefaultEaNationPort.ToString() };
+            m_eaNationHttpPort = new TextBox { Watermark = ClientSettings.DefaultEaNationHttpPort.ToString() };
+
+            Grid customTop = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,130") };
+            customTop.Children.Add(Ui.Stack(5, Ui.Text("Server address", "field-label"), m_address));
+            Control udpWrap = Ui.Stack(5, Ui.Text("UDP port", "field-label"), m_port);
+            Grid.SetColumn(udpWrap, 2);
+            customTop.Children.Add(udpWrap);
+
+            Grid customBottom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,*") };
+            customBottom.Children.Add(Ui.Stack(5, Ui.Text("FESL TCP port", "field-label"), m_eaNationPort));
+            Control httpWrap = Ui.Stack(5, Ui.Text("HTTP port", "field-label"), m_eaNationHttpPort);
+            Grid.SetColumn(httpWrap, 2);
+            customBottom.Children.Add(httpWrap);
+
+            m_customServerPanel = Ui.Stack(10, customTop, customBottom);
+
+            m_discordInvites = new CheckBox { Content = "Allow Discord Rich Presence invites (Join / Ask to Join)" };
+            Border onlineCat = SettingsCategoryStack(
+                Ui.SectionCard("Account & Auto-Login", Icons.User, m_autoLogin, accountGrid, accountHint),
+                Ui.SectionCard("Server & EA Nation", Icons.Wifi, m_serverMode, m_useEaNation, m_customServerPanel),
+                Ui.SectionCard("Discord Rich Presence", Icons.MessageSquare, m_discordInvites,
+                    Ui.Text("Lets Discord friends join your Race Day or ask to join. Turn off for view-only presence.", "compact-hint")));
+            AddCategory("Online & Account", Icons.Wifi, onlineCat, true);
+
+            // 2. Gameplay & Driving
+            m_tank = new CheckBox { Content = "No tank slapper (prevents high-speed weaving)" };
+            m_speed = new CheckBox { Content = "No speed limiter (engine & gearing determine top speed)" };
+            Border gameplayCat = SettingsCategoryStack(
+                Ui.SectionCard("Car Physics Fixes", Icons.Wrench, TwoColumnGrid(m_tank, m_speed)),
+                BuildGearboxSection(),
+                BuildCameraSection());
+            AddCategory("Gameplay & Driving", Icons.Gauge, gameplayCat, true);
+
+            // 3. Display & Visuals
+            m_borderless = new CheckBox { Content = "Borderless fullscreen window" };
+            m_vibration = new CheckBox { Content = "Disable camera vibration" };
+            m_uncap = new CheckBox { Content = "Uncap race framerate (removes 30 fps lock)" };
+            m_console = new CheckBox { Content = "Show debug console window" };
+            Border displayCat = SettingsCategoryStack(
+                Ui.SectionCard("Window & Performance", Icons.Monitor, TwoColumnGrid(m_borderless, m_uncap, m_vibration, m_console)),
+                BuildAtmosphereSection());
+            AddCategory("Display & Visuals", Icons.Monitor, displayCat, true);
+
+            // 4. Overlay & HUD
+            Border overlayCat = SettingsCategoryStack(BuildOverlaySection());
+            AddCategory("Overlay & HUD", Icons.Layers, overlayCat, true);
+
+            // 5. Updates & Channel
+            Border updatesCat = OperatingSystem.IsWindows()
+                ? SettingsCategoryStack(BuildUpdateBranchSection(), BuildLauncherInstallSection())
+                : SettingsCategoryStack(BuildUpdateBranchSection());
+            AddCategory("Updates & Channel", Icons.GitBranch, updatesCat, false);
+
+            // 6. Appearance & Debug
+            m_settingsTheme = new SegmentedControl(new[] { "Dark", "Light", "System" }, ThemeIndex(LauncherSettings.Theme));
+            m_settingsTheme.SelectionChanged += idx => SetLauncherTheme(IndexTheme(idx));
+            Border themeCard = Ui.SectionCard("Launcher Theme", Icons.Palette,
+                Ui.Text("Choose Dark studio theme, Light theme, or follow your operating system setting.", "compact"),
+                m_settingsTheme);
+
+            m_verbose = new CheckBox { Content = "Detailed client log ([Log] Verbose)" };
+            m_colour = new CheckBox { Content = "Coloured console output" };
+            m_dumpEvents = new CheckBox { Content = "Dump event_catalog.json (for server admins)" };
+            Border debugCard = Ui.SectionCard("Logging & Developer Tools", Icons.Terminal,
+                TwoColumnGrid(m_verbose, m_colour, m_dumpEvents));
+
+            Border appearanceCat = SettingsCategoryStack(themeCard, debugCard, BuildDiagnosticsSection());
+            AddCategory("Appearance & Debug", Icons.Palette, appearanceCat, false);
+
+            // Left category rail
+            TextBlock catHeading = Ui.Micro("Settings");
+            catHeading.Margin = new Thickness(10, 0, 0, 8);
+            StackPanel railWrap = Ui.Stack(2, catHeading, railList);
+            Border rail = new Border
+            {
+                Child = railWrap,
+                Padding = new Thickness(12, 20, 12, 16),
+                BorderThickness = new Thickness(0, 0, 1, 0),
+            };
+            Ui.Bind(rail, Border.BackgroundProperty, "BackgroundBrush");
+            Ui.Bind(rail, Border.BorderBrushProperty, "DividerBrush");
+
+            // Empty banner when game folder isn't set yet (shown in game-INI categories, never blocks non-game tabs)
+            m_settingsNoGameBanner = Ui.EmptyStateCard(
+                Icons.Folder,
+                "Game folder needed for client settings",
+                "Select your Need for Speed: ProStreet folder to edit scripts/OpenProStreetClient.ini and game fixes.",
+                "Choose game folder",
+                () => _ = ChooseFolder());
+            m_settingsNoGameBanner.Margin = new Thickness(0, 0, 0, 16);
+            m_settingsNoGameBanner.IsVisible = false;
+
+            StackPanel contentHost = new StackPanel { Margin = new Thickness(28, 22, 28, 28), Spacing = 0 };
+            contentHost.Children.Add(m_settingsNoGameBanner);
+            StackPanel panelStack = new StackPanel { Spacing = 0 };
+            foreach (Control p in m_catPanels) panelStack.Children.Add(p);
+            m_settingsGameContent = panelStack;
+            contentHost.Children.Add(panelStack);
+
+            // Bottom pinned footer (Defaults + Save)
+            m_settingsNote = Ui.Text("", "compact");
             m_settingsNote.VerticalAlignment = VerticalAlignment.Center;
-            // Defaults leave the account as it is.
             Button defaults = Ui.Button("Defaults", false, () =>
             {
                 ClientSettings d = new ClientSettings { AutoLogin = m_autoLogin.IsChecked == true, Username = m_username.Text ?? "", Password = m_password.Text ?? "" };
                 ShowSettings(d);
-                m_settingsNote.Text = "Defaults shown. Save to keep them.";
+                m_settingsNote.Text = "Defaults loaded. Click Save to apply.";
             });
             Button save = Ui.Button("Save", true, async () => await SaveSettings());
-            StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Right };
+            defaults.MinWidth = 88;
+            save.MinWidth = 88;
+            Grid buttons = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,10,Auto"), HorizontalAlignment = HorizontalAlignment.Right };
             buttons.Children.Add(defaults);
+            Grid.SetColumn(save, 2);
             buttons.Children.Add(save);
-            Grid footer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 12, 0, 0) };
-            footer.Children.Add(m_settingsNote);
+
+            Grid footerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(28, 12, 28, 12) };
+            footerGrid.Children.Add(m_settingsNote);
             Grid.SetColumn(buttons, 1);
-            footer.Children.Add(buttons);
-            page.Children.Add(footer);
-            return page;
+            footerGrid.Children.Add(buttons);
+
+            Border settingsFooter = new Border { Child = footerGrid, BorderThickness = new Thickness(0, 1, 0, 0) };
+            Ui.Bind(settingsFooter, Border.BackgroundProperty, "Surface1Brush");
+            Ui.Bind(settingsFooter, Border.BorderBrushProperty, "DividerBrush");
+
+            DockPanel rightPane = new DockPanel { LastChildFill = true };
+            DockPanel.SetDock(settingsFooter, Dock.Bottom);
+            rightPane.Children.Add(settingsFooter);
+            rightPane.Children.Add(ScrollablePage(contentHost));
+
+            Grid layout = new Grid { ColumnDefinitions = new ColumnDefinitions("204,*") };
+            layout.Children.Add(rail);
+            Grid.SetColumn(rightPane, 1);
+            layout.Children.Add(rightPane);
+
+            SelectSettingsCategory(0);
+            return layout;
         }
 
-        // ---- Installing the launcher into the game folder (Windows) ----
+        static Border SettingsCategoryStack(params Control[] cards)
+        {
+            StackPanel stack = new StackPanel { Spacing = 16 };
+            foreach (Control c in cards) stack.Children.Add(c);
+            return new Border { Child = stack };
+        }
+
+        void SelectSettingsCategory(int index)
+        {
+            m_activeSettingsCat = Math.Clamp(index, 0, m_catPanels.Count - 1);
+            for (int i = 0; i < m_catPanels.Count; i++)
+            {
+                bool active = i == m_activeSettingsCat;
+                m_catPanels[i].IsVisible = active;
+                m_catButtons[i].Classes.Set("active", active);
+            }
+            UpdateSettingsEmptyState();
+        }
+
+        void UpdateSettingsEmptyState()
+        {
+            if (m_settingsNoGameBanner == null) return;
+            bool have = Game.IsGameDir(m_gameDir);
+            bool needsGame = m_activeSettingsCat < m_catNeedsGame.Count && m_catNeedsGame[m_activeSettingsCat];
+            m_settingsNoGameBanner.IsVisible = !have && needsGame;
+            m_catPanels[m_activeSettingsCat].IsEnabled = have || !needsGame;
+        }
+
+        Control BuildLauncherInstallSection()
+        {
+            m_installText = Ui.Text("", "compact");
+            m_installButton2 = Ui.CompactButton("Install", false, async () => await InstallLauncher());
+            m_uninstallButton = Ui.DangerButton("Uninstall", true, async () => await UninstallLauncher());
+            StackPanel buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
+            buttons.Children.Add(m_installButton2);
+            buttons.Children.Add(m_uninstallButton);
+            return Ui.SectionCard("Launcher Installation", Icons.Download, m_installText, buttons);
+        }
 
         void ShowInstallState()
         {
@@ -1453,10 +1819,10 @@ namespace OpenProStreetLauncher
             bool have = Game.IsGameDir(m_gameDir);
             bool installed = have && WindowsInstall.IsInstalled(m_gameDir);
             bool running = installed && WindowsInstall.IsRunningInstalled(m_gameDir);
-            if (!have) m_installText.Text = "Set up the game first.";
-            else if (running) m_installText.Text = "Installed in " + WindowsInstall.InstallDir(m_gameDir) + ", with a Start menu entry. This is the installed launcher.";
-            else if (installed) m_installText.Text = "Installed in " + WindowsInstall.InstallDir(m_gameDir) + ". You're running another copy; Install replaces the installed one with it.";
-            else m_installText.Text = "Install the launcher into the game folder (" + WindowsInstall.DirName + "), with a Start menu entry. It then always finds the game, and updates itself there.";
+            if (!have) m_installText.Text = "Set up the game folder first.";
+            else if (running) m_installText.Text = "Installed in " + WindowsInstall.InstallDir(m_gameDir) + ", with a Start menu shortcut.";
+            else if (installed) m_installText.Text = "Installed in " + WindowsInstall.InstallDir(m_gameDir) + ". Click Replace to update it with this executable.";
+            else m_installText.Text = "Install the launcher inside " + WindowsInstall.DirName + " with a Start menu entry and automatic self-updates.";
             m_installButton2.Content = installed && !running ? "Replace" : "Install";
             m_installButton2.IsVisible = !running;
             m_installButton2.IsEnabled = have;
@@ -1496,7 +1862,7 @@ namespace OpenProStreetLauncher
             if (!Game.IsGameDir(m_gameDir) || !await EnsureWritable()) return;
             bool running = WindowsInstall.IsRunningInstalled(m_gameDir);
             if (!await Dialog.Ask(this, "Uninstall the launcher", "This removes " + WindowsInstall.InstallDir(m_gameDir) + " and the Start menu entry. The game, the client and your settings stay." +
-                                  (running ? " This launcher closes afterwards; to use it again, run a downloaded OpenProStreetLauncher.exe." : ""), "Uninstall", "Cancel"))
+                                  (running ? " This launcher closes afterwards; to use it again, run a downloaded OpenProStreetLauncher.exe." : ""), "Uninstall", "Cancel", true))
                 return;
             try
             {
@@ -1516,12 +1882,11 @@ namespace OpenProStreetLauncher
             m_settingsNote.Text = "The launcher is uninstalled.";
         }
 
-        // A slider with its name on the left and its value on the right.
         static Control SliderRow(string label, Slider slider, string unit)
         {
-            TextBlock name = Ui.Text(label, "small");
+            TextBlock name = Ui.Text(label, "compact");
             name.VerticalAlignment = VerticalAlignment.Center;
-            TextBlock value = Ui.Text("", "small");
+            TextBlock value = Ui.Text("", "mono");
             value.VerticalAlignment = VerticalAlignment.Center;
             value.TextAlignment = TextAlignment.Right;
             value.Width = 52;
@@ -1531,7 +1896,7 @@ namespace OpenProStreetLauncher
             void Show() => value.Text = ((int)Math.Round(slider.Value)) + unit;
             slider.PropertyChanged += (s, e) => { if (e.Property == Slider.ValueProperty) Show(); };
             Show();
-            Grid g = new Grid { ColumnDefinitions = new ColumnDefinitions("230,*,Auto") };
+            Grid g = new Grid { ColumnDefinitions = new ColumnDefinitions("210,*,Auto") };
             g.Children.Add(name);
             Grid.SetColumn(slider, 1);
             g.Children.Add(slider);
@@ -1540,24 +1905,22 @@ namespace OpenProStreetLauncher
             return g;
         }
 
-        // ReShifted is the master switch: everything under it only shows while it is on, and the
-        // Adaptive extras only while that style is picked.
         Control BuildGearboxSection()
         {
-            m_reshifted = new CheckBox { Content = "ReShifted: automatic gearbox that follows how you drive" };
-            m_shiftAdaptive = new RadioButton { Content = "Adaptive: customizable coast downshifts, kickdown skips, and quick shifts", GroupName = "shiftStyle" };
-            m_shiftClassic = new RadioButton { Content = "Classic: follows the throttle only, one gear at a time", GroupName = "shiftStyle" };
-            m_shiftMemory = new CheckBox { Content = "Remember recent hard driving before returning to ECO" };
-            m_shiftCoast = new CheckBox { Content = "Shift down while coasting off the throttle" };
-            m_shiftQuick = new CheckBox { Content = "Quicker gear changes when driving hard" };
+            m_reshifted = new CheckBox { Content = "Enable ReShifted dynamic automatic gearbox" };
+            m_shiftStyle = new SegmentedControl(new[] { "Adaptive", "Classic" });
+            m_shiftStyle.SelectionChanged += _ => UpdateGearboxVisibility();
+            m_shiftMemory = new CheckBox { Content = "Remember recent hard driving" };
+            m_shiftCoast = new CheckBox { Content = "Coast downshift off throttle" };
+            m_shiftQuick = new CheckBox { Content = "Quicker shifts when driving hard" };
             m_shiftSkip = new CheckBox { Content = "Kickdown can skip gears" };
-            m_shiftIndicator = new CheckBox { Content = "Show ECO or SPORT on screen while racing (needs the overlay)" };
+            m_shiftIndicator = new CheckBox { Content = "Show ECO / SPORT HUD indicator" };
+
             m_shortShift = new Slider { Minimum = 10, Maximum = 55 };
             m_sportShift = new Slider { Minimum = 88, Maximum = 99 };
             m_ecoThrottle = new Slider { Minimum = 0, Maximum = 80 };
             m_sportThrottle = new Slider { Minimum = 10, Maximum = 100 };
             m_quickShiftTime = new Slider { Minimum = 30, Maximum = 100 };
-            // The sport throttle always stays at least 10 above the eco throttle, as in the client.
             m_ecoThrottle.PropertyChanged += (s, e) =>
             {
                 if (e.Property == Slider.ValueProperty && m_sportThrottle.Value < m_ecoThrottle.Value + 10) m_sportThrottle.Value = m_ecoThrottle.Value + 10;
@@ -1567,45 +1930,36 @@ namespace OpenProStreetLauncher
                 if (e.Property == Slider.ValueProperty && m_ecoThrottle.Value > m_sportThrottle.Value - 10) m_ecoThrottle.Value = Math.Max(0, m_sportThrottle.Value - 10);
             };
 
-            m_quickShiftTimeRow = SliderRow("Gear change time when driving hard", m_quickShiftTime, "%");
-            m_shiftAdaptiveOptions = Ui.Stack(8, m_shiftMemory, m_shiftCoast, m_shiftSkip, m_shiftQuick, m_quickShiftTimeRow);
-            m_shiftAdaptiveOptions.Margin = new Thickness(28, 0, 0, 4);
+            m_quickShiftTimeRow = SliderRow("Hard-driving shift time", m_quickShiftTime, "%");
+            m_shiftAdaptiveOptions = Ui.Stack(8,
+                TwoColumnGrid(m_shiftMemory, m_shiftCoast, m_shiftSkip, m_shiftQuick),
+                m_quickShiftTimeRow);
 
-            TextBlock profile = Ui.Text("Shift profile", "strong");
-            profile.Margin = new Thickness(0, 8, 0, 0);
-            m_shiftOptions = Ui.Stack(8,
-                m_shiftAdaptive, m_shiftAdaptiveOptions, m_shiftClassic, m_shiftIndicator,
-                profile,
-                SliderRow("Gentle shift point (idle to redline)", m_shortShift, "%"),
-                SliderRow("Sport shift point (of the redline)", m_sportShift, "%"),
-                SliderRow("Shift early up to this throttle", m_ecoThrottle, "%"),
-                SliderRow("Full sport from this throttle", m_sportThrottle, "%"));
-            m_shiftOptions.Margin = new Thickness(28, 4, 0, 0);
+            m_shiftOptions = Ui.Stack(12,
+                Ui.Stack(5, Ui.Text("Shift style", "field-label"), m_shiftStyle),
+                m_shiftAdaptiveOptions,
+                m_shiftIndicator,
+                Ui.HorizontalRule(),
+                SliderRow("Gentle shift point", m_shortShift, "%"),
+                SliderRow("Sport redline safety", m_sportShift, "%"),
+                SliderRow("Eco throttle ceiling", m_ecoThrottle, "%"),
+                SliderRow("Sport throttle threshold", m_sportThrottle, "%"));
 
             m_reshifted.IsCheckedChanged += (s, e) => UpdateGearboxVisibility();
-            m_shiftAdaptive.IsCheckedChanged += (s, e) => UpdateGearboxVisibility();
-            m_shiftQuick.IsCheckedChanged += (s, e) => UpdateGearboxVisibility();
-            return Section("Gearbox", m_reshifted, m_shiftOptions);
+            return Ui.SectionCard("ReShifted Automatic Gearbox", Icons.Gauge, m_reshifted, m_shiftOptions);
         }
 
         static readonly string[] OverlayPositions = { "TopLeft", "TopRight", "BottomLeft", "BottomRight" };
-        static readonly string[] AtmosphereLooks = { "Day", "Dusk", "Night" };
         static readonly string[] OverlayHotkeys =
         {
             "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
             "Tab", "Insert", "Home", "End", "Delete", "PageUp", "PageDown"
         };
 
-        static Control ComboRow(string label, ComboBox combo)
+        static Control ComboField(string label, ComboBox combo)
         {
-            TextBlock name = Ui.Text(label, "small");
-            name.VerticalAlignment = VerticalAlignment.Center;
             combo.HorizontalAlignment = HorizontalAlignment.Stretch;
-            Grid g = new Grid { ColumnDefinitions = new ColumnDefinitions("230,*") };
-            g.Children.Add(name);
-            Grid.SetColumn(combo, 1);
-            g.Children.Add(combo);
-            return g;
+            return Ui.Stack(5, Ui.Text(label, "field-label"), combo);
         }
 
         static void SelectComboValue(ComboBox combo, string value, string[] defaults)
@@ -1622,82 +1976,68 @@ namespace OpenProStreetLauncher
             combo.SelectedItem = matched ?? items[0];
         }
 
-        static string SelectedComboValue(ComboBox combo, string fallback)
-        {
-            return (combo.SelectedItem as string) ?? fallback;
-        }
+        static string SelectedComboValue(ComboBox combo, string fallback) => (combo.SelectedItem as string) ?? fallback;
 
         Control BuildOverlaySection()
         {
-            m_overlay = new CheckBox { Content = "In-game overlay (standing, notifications, settings menu)" };
-            m_notifications = new CheckBox { Content = "Race notifications and XP popups" };
-            m_overlayLobbyCars = new CheckBox { Content = "Room drivers and cars while in a lobby" };
-            m_overlayPaceBar = new CheckBox { Content = "Live pace bar while racing" };
-            m_scoreboard = new CheckBox { Content = "Live scoreboard when holding the scoreboard key" };
-            m_overlayPing = new CheckBox { Content = "Server and player ping (ms)" };
-            m_overlayChat = new CheckBox { Content = "Live in-game room chat messages" };
+            m_overlay = new CheckBox { Content = "Enable in-game overlay (standings, notifications, F4 menu)" };
+            m_notifications = new CheckBox { Content = "Race notifications & XP popups" };
+            m_overlayLobbyCars = new CheckBox { Content = "Lobby drivers & selected cars" };
+            m_overlayPaceBar = new CheckBox { Content = "Live race pace bar" };
+            m_scoreboard = new CheckBox { Content = "Live scoreboard on hold" };
+            m_overlayPing = new CheckBox { Content = "Server & player ping (ms)" };
+            m_overlayChat = new CheckBox { Content = "In-game room chat messages" };
             m_overlayScale = new Slider { Minimum = 50, Maximum = 200 };
             m_overlayPosition = new ComboBox();
             m_overlayToggleKey = new ComboBox();
             m_overlayScoreboardKey = new ComboBox();
             m_overlaySettingsKey = new ComboBox();
 
-            m_overlayOptions = Ui.Stack(8,
-                m_notifications, m_overlayLobbyCars, m_overlayPaceBar, m_scoreboard, m_overlayPing, m_overlayChat,
+            m_overlayOptions = Ui.Stack(12,
+                TwoColumnGrid(m_notifications, m_overlayLobbyCars, m_overlayPaceBar, m_scoreboard, m_overlayPing, m_overlayChat),
+                Ui.HorizontalRule(),
                 SliderRow("Overlay scale", m_overlayScale, "%"),
-                ComboRow("Corner position", m_overlayPosition),
-                ComboRow("Toggle HUD hotkey", m_overlayToggleKey),
-                ComboRow("Scoreboard hotkey", m_overlayScoreboardKey),
-                ComboRow("In-game settings hotkey", m_overlaySettingsKey));
-            m_overlayOptions.Margin = new Thickness(28, 4, 0, 0);
-            m_overlay.IsCheckedChanged += (s, e) => m_overlayOptions.IsVisible = m_overlay.IsChecked == true;
-            return Section("Overlay", m_overlay, m_overlayOptions);
-        }
+                TwoColumnGrid(
+                    ComboField("Corner position", m_overlayPosition),
+                    ComboField("Toggle HUD hotkey", m_overlayToggleKey),
+                    ComboField("Scoreboard hotkey", m_overlayScoreboardKey),
+                    ComboField("Settings menu hotkey", m_overlaySettingsKey)));
 
-        Control BuildDiscordSection()
-        {
-            m_discordInvites = new CheckBox { Content = "Allow Discord Rich Presence invites (Join / Ask to Join)" };
-            TextBlock desc = Ui.Text("Lets friends join your Race Day or ask to join from Discord. Turn off to keep Discord status view-only.", "small");
-            desc.TextWrapping = TextWrapping.Wrap;
-            return Section("Discord", m_discordInvites, desc);
+            m_overlay.IsCheckedChanged += (s, e) => m_overlayOptions.IsVisible = m_overlay.IsChecked == true;
+            return Ui.SectionCard("HUD Overlay & Hotkeys", Icons.Layers, m_overlay, m_overlayOptions);
         }
 
         Control BuildAtmosphereSection()
         {
-            m_atmosphere = new CheckBox { Content = "Day, dusk and night lighting & sky presets (F8 / F9 in game)" };
-            m_atmosphereStart = new ComboBox();
-            m_atmosphereOptions = Ui.Stack(8, ComboRow("Starting look", m_atmosphereStart));
-            m_atmosphereOptions.Margin = new Thickness(28, 4, 0, 0);
+            m_atmosphere = new CheckBox { Content = "Enable day, dusk and night sky & shader presets (F8 / F9 in game)" };
+            m_atmosphereLook = new SegmentedControl(new[] { "Day", "Dusk", "Night" });
+            m_atmosphereOptions = Ui.Stack(5, Ui.Text("Starting preset", "field-label"), m_atmosphereLook);
             m_atmosphere.IsCheckedChanged += (s, e) => m_atmosphereOptions.IsVisible = m_atmosphere.IsChecked == true;
-            return Section("Atmosphere", m_atmosphere, m_atmosphereOptions);
+            return Ui.SectionCard("Atmosphere & Sky", Icons.Sun, m_atmosphere, m_atmosphereOptions);
         }
 
         Control BuildCameraSection()
         {
-            m_rightStickOrbit = new CheckBox { Content = "Right-stick camera orbit around the car (controller)" };
-            m_orbitBlockShift = new CheckBox { Content = "Block automatic gear shifts while orbiting" };
-            m_orbitInvertX = new CheckBox { Content = "Invert left / right orbit direction" };
-            m_orbitInvertY = new CheckBox { Content = "Invert front / back orbit direction (Y axis)" };
+            m_rightStickOrbit = new CheckBox { Content = "Enable right-stick camera orbit around the car (controller)" };
+            m_orbitBlockShift = new CheckBox { Content = "Block automatic shifts while orbiting" };
+            m_orbitInvertX = new CheckBox { Content = "Invert horizontal orbit (X)" };
+            m_orbitInvertY = new CheckBox { Content = "Invert vertical orbit (Y)" };
             m_orbitDeadzone = new Slider { Minimum = 5, Maximum = 90 };
             m_orbitSnapTime = new Slider { Minimum = 0, Maximum = 1000 };
             m_orbitBackTime = new Slider { Minimum = 0, Maximum = 5000 };
 
-            m_cameraOptions = Ui.Stack(8,
-                m_orbitBlockShift,
-                m_orbitInvertX,
-                m_orbitInvertY,
+            m_cameraOptions = Ui.Stack(10,
+                TwoColumnGrid(m_orbitBlockShift, m_orbitInvertX, m_orbitInvertY),
                 SliderRow("Stick deadzone", m_orbitDeadzone, "%"),
-                SliderRow("Snap time", m_orbitSnapTime, " ms"),
-                SliderRow("Return time", m_orbitBackTime, " ms"));
-            m_cameraOptions.Margin = new Thickness(28, 4, 0, 0);
+                SliderRow("Snap delay", m_orbitSnapTime, " ms"),
+                SliderRow("Return speed", m_orbitBackTime, " ms"));
             m_rightStickOrbit.IsCheckedChanged += (s, e) => m_cameraOptions.IsVisible = m_rightStickOrbit.IsChecked == true;
-            return Section("Camera orbit", m_rightStickOrbit, m_cameraOptions);
+            return Ui.SectionCard("Controller Camera Orbit", Icons.Camera, m_rightStickOrbit, m_cameraOptions);
         }
 
         Control BuildUpdateBranchSection()
         {
-            TextBlock desc = Ui.Text("Choose which branch OpenProStreetClient updates come from. Leave on \"master\" for stable releases, or pick an experimental feature branch.", "small");
-            desc.TextWrapping = TextWrapping.Wrap;
+            TextBlock desc = Ui.Text("Select which OneDev branch OpenProStreetClient updates come from. Leave on \"master\" for stable releases.", "compact");
             m_clientBranch = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
             m_clientBranch.ItemTemplate = new FuncDataTemplate<string>((branch, _) =>
             {
@@ -1706,29 +2046,25 @@ namespace OpenProStreetLauncher
                 string meta = branch != null && m_branchBuilds.TryGetValue(branch, out BranchBuild b) ? b.Describe() : "";
                 if (meta.Length > 0)
                 {
-                    TextBlock detail = Ui.Text(meta, "small");
-                    detail.Foreground = Ui.Idle;
+                    TextBlock detail = Ui.Text(meta, "compact-hint");
                     detail.VerticalAlignment = VerticalAlignment.Center;
                     line.Children.Add(detail);
                 }
                 return line;
             });
             m_clientBranch.SelectionChanged += (s, e) => ShowSelectedBranchBuild();
-            m_clientBranchCustom = new TextBox { Watermark = "Or type a branch name (optional)" };
-            m_clientBranchNote = Ui.Text("", "small");
-            m_clientBranchNote.VerticalAlignment = VerticalAlignment.Center;
+            m_clientBranchCustom = new TextBox { Watermark = "Or enter a custom branch name (optional)" };
+            m_clientBranchNote = Ui.Text("", "compact");
 
-            Button refreshBtn = Ui.Button("Refresh", false, async () => await RefreshClientBranches());
-            Button switchBtn = Ui.Button("Apply branch", false, async () => await ApplySelectedBranch());
-            Grid row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(0, 4, 0, 4) };
+            Button refreshBtn = Ui.CompactButton("Refresh", false, async () => await RefreshClientBranches());
+            Button switchBtn = Ui.CompactButton("Apply branch", true, async () => await ApplySelectedBranch());
+            Grid row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,Auto,8,Auto") };
             row.Children.Add(m_clientBranch);
-            refreshBtn.Margin = new Thickness(8, 0, 0, 0);
-            switchBtn.Margin = new Thickness(8, 0, 0, 0);
-            Grid.SetColumn(refreshBtn, 1);
-            Grid.SetColumn(switchBtn, 2);
+            Grid.SetColumn(refreshBtn, 2);
+            Grid.SetColumn(switchBtn, 4);
             row.Children.Add(refreshBtn);
             row.Children.Add(switchBtn);
-            return Section("Client update branch", desc, row, m_clientBranchCustom, m_clientBranchNote);
+            return Ui.SectionCard("Client Update Branch", Icons.GitBranch, desc, row, m_clientBranchCustom, m_clientBranchNote);
         }
 
         string ResolveSelectedBranch()
@@ -1775,7 +2111,7 @@ namespace OpenProStreetLauncher
             m_clientBranchNote.Foreground = Ui.Idle;
             m_clientBranchNote.Text = string.Equals(picked, active, StringComparison.OrdinalIgnoreCase)
                 ? "Active: " + active + BranchBuildSuffix(active)
-                : "Selected '" + picked + "'" + BranchBuildSuffix(picked) + ". Apply to switch from '" + active + "'.";
+                : "Selected '" + picked + "'" + BranchBuildSuffix(picked) + ". Click Apply branch to switch.";
         }
 
         async Task ApplySelectedBranch()
@@ -1794,7 +2130,7 @@ namespace OpenProStreetLauncher
             if (m_latest != null)
             {
                 m_clientBranchNote.Foreground = Ui.Success;
-                m_clientBranchNote.Text = "Selected '" + chosen + "' (latest: " + (m_latest.Version ?? "#" + m_latest.Number) + "). Go to Home to Switch/Update.";
+                m_clientBranchNote.Text = "Selected '" + chosen + "' (latest: " + (m_latest.Version ?? "#" + m_latest.Number) + "). Go to Dashboard to install.";
             }
             else
             {
@@ -1805,15 +2141,14 @@ namespace OpenProStreetLauncher
 
         Control BuildDiagnosticsSection()
         {
-            TextBlock desc = Ui.Text("Bundles configs, logs and race telemetry into a .zip file for troubleshooting. Account passwords and identity.key are never included.", "small");
-            desc.TextWrapping = TextWrapping.Wrap;
-            m_diagnosticsNote = Ui.Text("", "small");
+            TextBlock desc = Ui.Text("Bundles configs, logs and race telemetry into a .zip archive. Saved account passwords and identity.key are never included.", "compact");
+            m_diagnosticsNote = Ui.Text("", "compact");
             m_diagnosticsNote.VerticalAlignment = VerticalAlignment.Center;
-            Button bundleBtn = Ui.Button("Save diagnostics bundle...", false, async () => await SaveDiagnosticsBundle());
-            StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 8, 0, 0) };
+            Button bundleBtn = Ui.CompactButton("Save diagnostics bundle...", false, async () => await SaveDiagnosticsBundle());
+            StackPanel row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
             row.Children.Add(bundleBtn);
             row.Children.Add(m_diagnosticsNote);
-            return Section("Diagnostics", desc, row);
+            return Ui.SectionCard("Diagnostics Bundle", Icons.LifeBuoy, desc, row);
         }
 
         async Task SaveDiagnosticsBundle()
@@ -1847,17 +2182,8 @@ namespace OpenProStreetLauncher
         void UpdateGearboxVisibility()
         {
             m_shiftOptions.IsVisible = m_reshifted.IsChecked == true;
-            m_shiftAdaptiveOptions.IsVisible = m_shiftAdaptive.IsChecked == true;
+            m_shiftAdaptiveOptions.IsVisible = m_shiftStyle.SelectedIndex == 0;
             m_quickShiftTimeRow.IsVisible = m_shiftQuick.IsChecked == true;
-        }
-
-        static Control Section(string title, params Control[] items)
-        {
-            StackPanel p = Ui.Stack(4, Ui.Micro(title));
-            p.Children[0].Margin = new Thickness(0, 0, 0, 6);
-            foreach (Control c in items) p.Children.Add(c);
-            p.Margin = new Thickness(0, 0, 0, 24);
-            return p;
         }
 
         void LoadSettings()
@@ -1868,12 +2194,18 @@ namespace OpenProStreetLauncher
             m_clientBranchNote.Foreground = Ui.Idle;
             m_clientBranchNote.Text = "Active branch: " + branch;
             _ = RefreshClientBranches();
-            bool have = Game.IsGameDir(m_gameDir);
-            m_settingsPage.IsEnabled = have;
+
+            int themeIdx = ThemeIndex(LauncherSettings.Theme);
+            if (m_settingsTheme != null) m_settingsTheme.SelectedIndex = themeIdx;
+            if (m_sidebarTheme != null) m_sidebarTheme.SelectedIndex = themeIdx;
+
+            UpdateSettingsEmptyState();
             ShowInstallState();
+
+            bool have = Game.IsGameDir(m_gameDir);
             if (!have)
             {
-                m_settingsNote.Text = "Set up the game first.";
+                m_settingsNote.Text = "Select your game folder to edit client settings.";
                 return;
             }
             string ini = ClientSettings.PathIn(m_gameDir);
@@ -1884,14 +2216,16 @@ namespace OpenProStreetLauncher
             bool? uncapped = Framerate.Uncapped(m_gameDir);
             m_uncap.IsChecked = uncapped != false;
             m_uncap.IsEnabled = uncapped != null;
-            m_settingsNote.Text = File.Exists(ini) ? "Saved in scripts/" + Game.ClientIni : "scripts/" + Game.ClientIni + " doesn't exist yet. Save creates it.";
+            m_settingsNote.Text = File.Exists(ini) ? "Loaded scripts/" + Game.ClientIni : "scripts/" + Game.ClientIni + " will be created on Save.";
         }
 
         void UpdateServerInputs()
         {
-            bool isLan = m_serverLan.IsChecked == true;
-            bool isCustom = m_serverCustom.IsChecked == true;
+            int mode = m_serverMode.SelectedIndex; // 0 = Default, 1 = Custom, 2 = LAN
+            bool isLan = mode == 2;
+            bool isCustom = mode == 1;
             m_useEaNation.IsEnabled = !isLan;
+            m_customServerPanel.IsVisible = isCustom;
             m_address.IsEnabled = m_port.IsEnabled = isCustom;
             m_eaNationPort.IsEnabled = m_eaNationHttpPort.IsEnabled = isCustom && m_useEaNation.IsChecked == true;
         }
@@ -1906,15 +2240,14 @@ namespace OpenProStreetLauncher
                                       s.Port == ClientSettings.DefaultPort &&
                                       s.EaNationPort == ClientSettings.DefaultEaNationPort &&
                                       s.EaNationHttpPort == ClientSettings.DefaultEaNationHttpPort);
-            m_serverLan.IsChecked = isLan;
-            m_serverCustom.IsChecked = custom;
-            m_serverDefault.IsChecked = !isLan && !custom;
+            m_serverMode.SelectedIndex = isLan ? 2 : (custom ? 1 : 0);
             m_useEaNation.IsChecked = s.UseEaNation;
             m_address.Text = custom ? host : "";
             m_port.Text = custom && s.Port != ClientSettings.DefaultPort ? s.Port.ToString() : "";
             m_eaNationPort.Text = custom && s.EaNationPort != ClientSettings.DefaultEaNationPort ? s.EaNationPort.ToString() : "";
             m_eaNationHttpPort.Text = custom && s.EaNationHttpPort != ClientSettings.DefaultEaNationHttpPort ? s.EaNationHttpPort.ToString() : "";
             UpdateServerInputs();
+
             m_tank.IsChecked = s.NoTankSlapper;
             m_speed.IsChecked = s.NoSpeedLimiter;
             m_borderless.IsChecked = s.Borderless;
@@ -1922,6 +2255,7 @@ namespace OpenProStreetLauncher
             m_verbose.IsChecked = s.Verbose;
             m_colour.IsChecked = s.Colour;
             m_dumpEvents.IsChecked = s.DumpEvents;
+
             m_overlay.IsChecked = s.Overlay;
             m_notifications.IsChecked = s.OverlayNotifications;
             m_overlayLobbyCars.IsChecked = s.OverlayLobbyCars;
@@ -1935,10 +2269,14 @@ namespace OpenProStreetLauncher
             SelectComboValue(m_overlayScoreboardKey, s.OverlayScoreboardKey, OverlayHotkeys);
             SelectComboValue(m_overlaySettingsKey, s.OverlaySettingsKey, OverlayHotkeys);
             m_overlayOptions.IsVisible = s.Overlay;
+
             m_discordInvites.IsChecked = s.DiscordInvites;
+
             m_atmosphere.IsChecked = s.AtmosphereEnabled;
-            SelectComboValue(m_atmosphereStart, s.AtmosphereStart, AtmosphereLooks);
+            m_atmosphereLook.SelectedIndex = string.Equals(s.AtmosphereStart, "Night", StringComparison.OrdinalIgnoreCase) ? 2
+                : string.Equals(s.AtmosphereStart, "Dusk", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             m_atmosphereOptions.IsVisible = s.AtmosphereEnabled;
+
             m_rightStickOrbit.IsChecked = s.RightStickOrbit;
             m_orbitBlockShift.IsChecked = s.OrbitBlockShift;
             m_orbitInvertX.IsChecked = s.OrbitInvertX;
@@ -1947,9 +2285,9 @@ namespace OpenProStreetLauncher
             m_orbitSnapTime.Value = s.OrbitSnapTime;
             m_orbitBackTime.Value = s.OrbitBackTime;
             m_cameraOptions.IsVisible = s.RightStickOrbit;
+
             m_reshifted.IsChecked = s.ReShifted;
-            m_shiftAdaptive.IsChecked = s.ShiftStyle != 1;
-            m_shiftClassic.IsChecked = s.ShiftStyle == 1;
+            m_shiftStyle.SelectedIndex = s.ShiftStyle == 1 ? 1 : 0;
             m_shiftMemory.IsChecked = s.SportMemory;
             m_shiftCoast.IsChecked = s.CoastDownshift;
             m_shiftQuick.IsChecked = s.QuickShift;
@@ -1961,6 +2299,7 @@ namespace OpenProStreetLauncher
             m_sportThrottle.Value = Math.Max(s.SportThrottle, s.EcoThrottle + 10);
             m_quickShiftTime.Value = s.QuickShiftTime;
             UpdateGearboxVisibility();
+
             m_autoLogin.IsChecked = s.AutoLogin;
             m_username.Text = s.Username;
             m_password.Text = s.Password;
@@ -1969,10 +2308,16 @@ namespace OpenProStreetLauncher
 
         async Task SaveSettings()
         {
-            if (!Game.IsGameDir(m_gameDir)) return;
+            if (!Game.IsGameDir(m_gameDir))
+            {
+                m_settingsNote.Text = "Theme & launcher preferences are saved immediately. Select a game folder for client INI settings.";
+                return;
+            }
             if (!await EnsureWritable()) return;
+
             ClientSettings s = new ClientSettings();
-            if (m_serverLan.IsChecked == true)
+            int srvMode = m_serverMode.SelectedIndex;
+            if (srvMode == 2) // Local LAN
             {
                 s.Address = "";
                 s.UseEaNation = false;
@@ -1982,14 +2327,14 @@ namespace OpenProStreetLauncher
             {
                 s.UseEaNation = m_useEaNation.IsChecked == true;
                 s.EaNationHost = "";
-                if (m_serverCustom.IsChecked == true)
+                if (srvMode == 1) // Custom
                 {
                     s.Address = (m_address.Text ?? "").Trim();
                     if (s.Address.Length == 0) { await Dialog.Show(this, "No address", "Enter the server's address, or pick another option."); return; }
                     string portText = (m_port.Text ?? "").Trim();
                     if (portText.Length > 0)
                     {
-                        if (!int.TryParse(portText, out int port) || port < 1 || port > 65535) { await Dialog.Show(this, "Port", "The port has to be a number from 1 to 65535."); return; }
+                        if (!int.TryParse(portText, out int port) || port < 1 || port > 65535) { await Dialog.Show(this, "Port", "The UDP port has to be a number from 1 to 65535."); return; }
                         s.Port = port;
                     }
                     string feslText = (m_eaNationPort.Text ?? "").Trim();
@@ -2006,6 +2351,7 @@ namespace OpenProStreetLauncher
                     }
                 }
             }
+
             s.NoTankSlapper = m_tank.IsChecked == true;
             s.NoSpeedLimiter = m_speed.IsChecked == true;
             s.Borderless = m_borderless.IsChecked == true;
@@ -2027,7 +2373,7 @@ namespace OpenProStreetLauncher
             s.OverlaySettingsKey = SelectedComboValue(m_overlaySettingsKey, "F4");
             s.DiscordInvites = m_discordInvites.IsChecked == true;
             s.AtmosphereEnabled = m_atmosphere.IsChecked == true;
-            s.AtmosphereStart = SelectedComboValue(m_atmosphereStart, "Day");
+            s.AtmosphereStart = m_atmosphereLook.SelectedIndex == 2 ? "Night" : m_atmosphereLook.SelectedIndex == 1 ? "Dusk" : "Day";
             s.RightStickOrbit = m_rightStickOrbit.IsChecked == true;
             s.OrbitBlockShift = m_orbitBlockShift.IsChecked == true;
             s.OrbitInvertX = m_orbitInvertX.IsChecked == true;
@@ -2036,7 +2382,7 @@ namespace OpenProStreetLauncher
             s.OrbitSnapTime = (int)Math.Round(m_orbitSnapTime.Value);
             s.OrbitBackTime = (int)Math.Round(m_orbitBackTime.Value);
             s.ReShifted = m_reshifted.IsChecked == true;
-            s.ShiftStyle = m_shiftClassic.IsChecked == true ? 1 : 2;
+            s.ShiftStyle = m_shiftStyle.SelectedIndex == 1 ? 1 : 2;
             s.SportMemory = m_shiftMemory.IsChecked == true;
             s.CoastDownshift = m_shiftCoast.IsChecked == true;
             s.QuickShift = m_shiftQuick.IsChecked == true;
@@ -2072,7 +2418,8 @@ namespace OpenProStreetLauncher
                     ConsoleWindow.Set(m_gameDir, m_console.IsChecked == true);
                 if (Framerate.Uncapped(m_gameDir) is bool uncapped && uncapped != (m_uncap.IsChecked == true))
                     Framerate.Set(m_gameDir, m_uncap.IsChecked == true);
-                m_settingsNote.Text = "Saved. The game uses them the next time it starts.";
+                m_settingsNote.Foreground = Ui.Success;
+                m_settingsNote.Text = "Saved to scripts/" + Game.ClientIni + ".";
             }
             catch (Exception e) { await Dialog.Show(this, "Couldn't save", e.Message); }
         }
@@ -2085,13 +2432,26 @@ namespace OpenProStreetLauncher
             foreach (var (name, page) in new[] { ("home", m_homePage), ("install", m_installPage), ("mods", m_modsPage), ("settings", m_settingsPage) })
             {
                 ShowPage(page);
-                await Task.Delay(400);
-                double scale = RenderScaling;
-                PixelSize size = new PixelSize((int)(Bounds.Width * scale), (int)(Bounds.Height * scale));
-                using RenderTargetBitmap bmp = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
-                bmp.Render(this);
-                bmp.Save(System.IO.Path.Combine(dir, name + ".png"));
+                await Task.Delay(300);
+                CapturePng(Path.Combine(dir, name + ".png"));
             }
+            // Capture additional settings categories so every redesigned view can be inspected.
+            ShowPage(m_settingsPage);
+            for (int i = 1; i < m_catPanels.Count; i++)
+            {
+                SelectSettingsCategory(i);
+                await Task.Delay(150);
+                CapturePng(Path.Combine(dir, $"settings-cat-{i}.png"));
+            }
+        }
+
+        void CapturePng(string path)
+        {
+            double scale = RenderScaling;
+            PixelSize size = new PixelSize(Math.Max(1, (int)(Bounds.Width * scale)), Math.Max(1, (int)(Bounds.Height * scale)));
+            using RenderTargetBitmap bmp = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
+            bmp.Render(this);
+            bmp.Save(path);
         }
     }
 }

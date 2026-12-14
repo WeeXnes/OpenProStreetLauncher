@@ -254,6 +254,25 @@ namespace OpenProStreetLauncher
             set => Save("ClientBranch", string.IsNullOrWhiteSpace(value) ? "master" : value.Trim());
         }
 
+        // Launcher UI theme: "Dark" (default), "Light", or "System".
+        public static string Theme
+        {
+            get
+            {
+                string raw = (new IniFile(FilePath).Get("Launcher", "Theme") ?? "").Trim();
+                if (string.Equals(raw, "Light", StringComparison.OrdinalIgnoreCase)) return "Light";
+                if (string.Equals(raw, "System", StringComparison.OrdinalIgnoreCase)) return "System";
+                return "Dark";
+            }
+            set
+            {
+                string normalized = string.Equals(value, "Light", StringComparison.OrdinalIgnoreCase) ? "Light"
+                    : string.Equals(value, "System", StringComparison.OrdinalIgnoreCase) ? "System"
+                    : "Dark";
+                Save("Theme", normalized);
+            }
+        }
+
         static void Save(string key, string value)
         {
             try

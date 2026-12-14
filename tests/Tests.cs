@@ -121,6 +121,26 @@ static class Tests
         Check(clampedOnline.EaNationPort == 65535 && clampedOnline.EaNationHttpPort == 1,
               "[Online] out-of-range ports clamp into 1..65535");
 
+        if (!OperatingSystem.IsWindows())
+        {
+            string prevXdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+            try
+            {
+                Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", Path.Combine(root, "xdg-cfg"));
+                Check(LauncherSettings.Theme == "Dark", "LauncherSettings.Theme defaults to Dark");
+                LauncherSettings.Theme = "Light";
+                Check(LauncherSettings.Theme == "Light", "LauncherSettings.Theme persists Light");
+                LauncherSettings.Theme = "System";
+                Check(LauncherSettings.Theme == "System", "LauncherSettings.Theme persists System");
+                LauncherSettings.Theme = "bogus";
+                Check(LauncherSettings.Theme == "Dark", "LauncherSettings.Theme normalizes invalid value to Dark");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", prevXdg);
+            }
+        }
+
         Console.WriteLine("Overlay");
         Check(fresh.Overlay && fresh.OverlayNotifications && fresh.OverlayScoreboard && fresh.OverlayPing &&
               fresh.OverlayChat && fresh.OverlayLobbyCars && fresh.OverlayPaceBar &&
