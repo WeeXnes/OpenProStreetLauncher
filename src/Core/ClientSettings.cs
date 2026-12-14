@@ -104,9 +104,15 @@ namespace OpenProStreetLauncher
     {
         public const string DefaultAddress = "weexnes.dev";
         public const int DefaultPort = 10104;
+        public const int DefaultEaNationPort = 18580;
+        public const int DefaultEaNationHttpPort = 8080;
 
         public string Address = DefaultAddress; // "" makes the game search the LAN for a server
         public int Port = DefaultPort;
+        public bool UseEaNation = true;
+        public string EaNationHost = "";
+        public int EaNationPort = DefaultEaNationPort;
+        public int EaNationHttpPort = DefaultEaNationHttpPort;
         public bool Borderless = false;
         public bool NoCameraVibration = true;
         public bool NoTankSlapper = true;
@@ -235,6 +241,10 @@ namespace OpenProStreetLauncher
             if (!ini.Exists) return s;
             s.Address = (ini.Get("Server", "Address") ?? DefaultAddress).Trim();
             if (int.TryParse(ini.Get("Server", "Port"), out int port) && port >= 1 && port <= 65535) s.Port = port;
+            s.UseEaNation = ini.GetBool("Online", "UseEaNation", s.UseEaNation);
+            s.EaNationHost = (ini.Get("Online", "EaNationHost") ?? "").Trim();
+            s.EaNationPort = GetInt(ini, "Online", "EaNationPort", s.EaNationPort, 1, 65535);
+            s.EaNationHttpPort = GetInt(ini, "Online", "EaNationHttpPort", s.EaNationHttpPort, 1, 65535);
             s.Borderless = ini.GetBool("Display", "Borderless", s.Borderless);
             s.NoCameraVibration = ini.GetBool("Display", "NoCameraVibration", s.NoCameraVibration);
             s.NoTankSlapper = ini.GetBool("Physics", "NoTankSlapper", s.NoTankSlapper);
@@ -289,6 +299,10 @@ namespace OpenProStreetLauncher
             IniFile ini = new IniFile(file);
             ini.Set("Server", "Address", Address);
             ini.Set("Server", "Port", Port.ToString());
+            ini.SetBool("Online", "UseEaNation", UseEaNation);
+            ini.Set("Online", "EaNationHost", (EaNationHost ?? "").Trim());
+            ini.Set("Online", "EaNationPort", System.Math.Clamp(EaNationPort, 1, 65535).ToString());
+            ini.Set("Online", "EaNationHttpPort", System.Math.Clamp(EaNationHttpPort, 1, 65535).ToString());
             ini.SetBool("Display", "Borderless", Borderless);
             ini.SetBool("Display", "NoCameraVibration", NoCameraVibration);
             ini.SetBool("Physics", "NoTankSlapper", NoTankSlapper);

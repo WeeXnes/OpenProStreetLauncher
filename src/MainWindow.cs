@@ -52,7 +52,8 @@ namespace OpenProStreetLauncher
 
         // Settings
         RadioButton m_serverDefault, m_serverCustom, m_serverLan;
-        TextBox m_address, m_port, m_username, m_password;
+        CheckBox m_useEaNation;
+        TextBox m_address, m_port, m_eaNationPort, m_eaNationHttpPort, m_username, m_password;
         CheckBox m_autoLogin;
         CheckBox m_reshifted, m_shiftMemory, m_shiftCoast, m_shiftQuick, m_shiftSkip, m_shiftIndicator;
         RadioButton m_shiftAdaptive, m_shiftClassic;
@@ -1357,14 +1358,23 @@ namespace OpenProStreetLauncher
             m_serverDefault = new RadioButton { Content = "OpenProStreet server (" + ClientSettings.DefaultAddress + ")", GroupName = "server" };
             m_serverCustom = new RadioButton { Content = "Another server", GroupName = "server" };
             m_serverLan = new RadioButton { Content = "Search my local network", GroupName = "server" };
+            m_useEaNation = new CheckBox { Content = "Use EA Nation online mode (friends, ranked matchmaking, leaderboards)" };
             m_address = new TextBox { Watermark = "Address, like play.example.com" };
             m_port = new TextBox { Watermark = "Port (" + ClientSettings.DefaultPort + ")", Width = 150 };
-            m_serverCustom.IsCheckedChanged += (s, e) => m_address.IsEnabled = m_port.IsEnabled = m_serverCustom.IsChecked == true;
+            m_eaNationPort = new TextBox { Watermark = "FESL TCP port (" + ClientSettings.DefaultEaNationPort + ")", Width = 175 };
+            m_eaNationHttpPort = new TextBox { Watermark = "HTTP port (" + ClientSettings.DefaultEaNationHttpPort + ")", Width = 150, Margin = new Thickness(12, 0, 0, 0) };
+            m_serverDefault.IsCheckedChanged += (s, e) => UpdateServerInputs();
+            m_serverCustom.IsCheckedChanged += (s, e) => UpdateServerInputs();
+            m_serverLan.IsCheckedChanged += (s, e) => UpdateServerInputs();
+            m_useEaNation.IsCheckedChanged += (s, e) => UpdateServerInputs();
             Grid custom = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(28, 4, 0, 4) };
             custom.Children.Add(m_address);
             m_port.Margin = new Thickness(12, 0, 0, 0);
             Grid.SetColumn(m_port, 1);
             custom.Children.Add(m_port);
+            StackPanel onlinePorts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(28, 4, 0, 4) };
+            onlinePorts.Children.Add(m_eaNationPort);
+            onlinePorts.Children.Add(m_eaNationHttpPort);
 
             m_tank = new CheckBox { Content = "No tank slapper, so cars don't weave at high speed" };
             m_speed = new CheckBox { Content = "No speed limiter, so top speed comes from the engine and gearing" };
@@ -1389,7 +1399,7 @@ namespace OpenProStreetLauncher
             accountNote.Margin = new Thickness(28, 0, 0, 0);
 
             page.Children.Add(Section("Account", m_autoLogin, account, accountNote));
-            page.Children.Add(Section("Server", m_serverDefault, m_serverCustom, custom, m_serverLan));
+            page.Children.Add(Section("Server", m_serverDefault, m_serverCustom, custom, onlinePorts, m_serverLan, m_useEaNation));
             page.Children.Add(Section("Car fixes", m_tank, m_speed));
             page.Children.Add(BuildGearboxSection());
             m_console = new CheckBox { Content = "Show the console window, with MultiFix's and the client's log" };
@@ -1877,15 +1887,34 @@ namespace OpenProStreetLauncher
             m_settingsNote.Text = File.Exists(ini) ? "Saved in scripts/" + Game.ClientIni : "scripts/" + Game.ClientIni + " doesn't exist yet. Save creates it.";
         }
 
+        void UpdateServerInputs()
+        {
+            bool isLan = m_serverLan.IsChecked == true;
+            bool isCustom = m_serverCustom.IsChecked == true;
+            m_useEaNation.IsEnabled = !isLan;
+            m_address.IsEnabled = m_port.IsEnabled = isCustom;
+            m_eaNationPort.IsEnabled = m_eaNationHttpPort.IsEnabled = isCustom && m_useEaNation.IsChecked == true;
+        }
+
         void ShowSettings(ClientSettings s)
         {
-            bool custom = s.Address.Length > 0 && !(string.Equals(s.Address, ClientSettings.DefaultAddress, StringComparison.OrdinalIgnoreCase) && s.Port == ClientSettings.DefaultPort);
-            m_serverLan.IsChecked = s.Address.Length == 0;
+            string host = s.EaNationHost.Length > 0
+                ? s.EaNationHost
+                : (s.Address.Length > 0 ? s.Address : (s.UseEaNation ? ClientSettings.DefaultAddress : ""));
+            bool isLan = host.Length == 0;
+            bool custom = !isLan && !(string.Equals(host, ClientSettings.DefaultAddress, StringComparison.OrdinalIgnoreCase) &&
+                                      s.Port == ClientSettings.DefaultPort &&
+                                      s.EaNationPort == ClientSettings.DefaultEaNationPort &&
+                                      s.EaNationHttpPort == ClientSettings.DefaultEaNationHttpPort);
+            m_serverLan.IsChecked = isLan;
             m_serverCustom.IsChecked = custom;
-            m_serverDefault.IsChecked = s.Address.Length > 0 && !custom;
-            m_address.Text = custom ? s.Address : "";
+            m_serverDefault.IsChecked = !isLan && !custom;
+            m_useEaNation.IsChecked = s.UseEaNation;
+            m_address.Text = custom ? host : "";
             m_port.Text = custom && s.Port != ClientSettings.DefaultPort ? s.Port.ToString() : "";
-            m_address.IsEnabled = m_port.IsEnabled = custom;
+            m_eaNationPort.Text = custom && s.EaNationPort != ClientSettings.DefaultEaNationPort ? s.EaNationPort.ToString() : "";
+            m_eaNationHttpPort.Text = custom && s.EaNationHttpPort != ClientSettings.DefaultEaNationHttpPort ? s.EaNationHttpPort.ToString() : "";
+            UpdateServerInputs();
             m_tank.IsChecked = s.NoTankSlapper;
             m_speed.IsChecked = s.NoSpeedLimiter;
             m_borderless.IsChecked = s.Borderless;
@@ -1943,16 +1972,38 @@ namespace OpenProStreetLauncher
             if (!Game.IsGameDir(m_gameDir)) return;
             if (!await EnsureWritable()) return;
             ClientSettings s = new ClientSettings();
-            if (m_serverLan.IsChecked == true) s.Address = "";
-            else if (m_serverCustom.IsChecked == true)
+            if (m_serverLan.IsChecked == true)
             {
-                s.Address = (m_address.Text ?? "").Trim();
-                if (s.Address.Length == 0) { await Dialog.Show(this, "No address", "Enter the server's address, or pick another option."); return; }
-                string portText = (m_port.Text ?? "").Trim();
-                if (portText.Length > 0)
+                s.Address = "";
+                s.UseEaNation = false;
+                s.EaNationHost = "";
+            }
+            else
+            {
+                s.UseEaNation = m_useEaNation.IsChecked == true;
+                s.EaNationHost = "";
+                if (m_serverCustom.IsChecked == true)
                 {
-                    if (!int.TryParse(portText, out int port) || port < 1 || port > 65535) { await Dialog.Show(this, "Port", "The port has to be a number from 1 to 65535."); return; }
-                    s.Port = port;
+                    s.Address = (m_address.Text ?? "").Trim();
+                    if (s.Address.Length == 0) { await Dialog.Show(this, "No address", "Enter the server's address, or pick another option."); return; }
+                    string portText = (m_port.Text ?? "").Trim();
+                    if (portText.Length > 0)
+                    {
+                        if (!int.TryParse(portText, out int port) || port < 1 || port > 65535) { await Dialog.Show(this, "Port", "The port has to be a number from 1 to 65535."); return; }
+                        s.Port = port;
+                    }
+                    string feslText = (m_eaNationPort.Text ?? "").Trim();
+                    if (feslText.Length > 0)
+                    {
+                        if (!int.TryParse(feslText, out int feslPort) || feslPort < 1 || feslPort > 65535) { await Dialog.Show(this, "FESL TCP port", "The FESL TCP port has to be a number from 1 to 65535."); return; }
+                        s.EaNationPort = feslPort;
+                    }
+                    string httpText = (m_eaNationHttpPort.Text ?? "").Trim();
+                    if (httpText.Length > 0)
+                    {
+                        if (!int.TryParse(httpText, out int httpPort) || httpPort < 1 || httpPort > 65535) { await Dialog.Show(this, "HTTP port", "The HTTP port has to be a number from 1 to 65535."); return; }
+                        s.EaNationHttpPort = httpPort;
+                    }
                 }
             }
             s.NoTankSlapper = m_tank.IsChecked == true;

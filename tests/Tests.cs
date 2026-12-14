@@ -100,6 +100,27 @@ static class Tests
         File.WriteAllText(lan, "[Server]\nAddress=\n");
         Check(ClientSettings.Load(lan).Address == "", "an empty Address means search the LAN");
 
+        Check(fresh.UseEaNation && fresh.EaNationHost == "" && fresh.EaNationPort == 18580 && fresh.EaNationHttpPort == 8080,
+              "[Online] EA Nation defaults match client");
+        string onlineFile = Path.Combine(root, "online.ini");
+        File.WriteAllText(onlineFile, "[Online]\r\nUseEaNation=0\r\nEaNationHost=custom.example.com\r\nEaNationPort=19580\r\nEaNationHttpPort=8180\r\n");
+        ClientSettings onlineLoaded = ClientSettings.Load(onlineFile);
+        Check(!onlineLoaded.UseEaNation && onlineLoaded.EaNationHost == "custom.example.com" &&
+              onlineLoaded.EaNationPort == 19580 && onlineLoaded.EaNationHttpPort == 8180,
+              "[Online] custom values are read");
+        onlineLoaded.UseEaNation = true;
+        onlineLoaded.EaNationPort = 18581;
+        onlineLoaded.Save(onlineFile);
+        ClientSettings onlineAgain = ClientSettings.Load(onlineFile);
+        Check(onlineAgain.UseEaNation && onlineAgain.EaNationPort == 18581 &&
+              onlineAgain.EaNationHost == "custom.example.com" && onlineAgain.EaNationHttpPort == 8180,
+              "[Online] saved values read back");
+        string clampedOnlineFile = Path.Combine(root, "online_bad.ini");
+        File.WriteAllText(clampedOnlineFile, "[Online]\r\nEaNationPort=99999\r\nEaNationHttpPort=0\r\n");
+        ClientSettings clampedOnline = ClientSettings.Load(clampedOnlineFile);
+        Check(clampedOnline.EaNationPort == 65535 && clampedOnline.EaNationHttpPort == 1,
+              "[Online] out-of-range ports clamp into 1..65535");
+
         Console.WriteLine("Overlay");
         Check(fresh.Overlay && fresh.OverlayNotifications && fresh.OverlayScoreboard && fresh.OverlayPing &&
               fresh.OverlayChat && fresh.OverlayLobbyCars && fresh.OverlayPaceBar &&
