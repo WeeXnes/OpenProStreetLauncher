@@ -513,7 +513,13 @@ namespace OpenProStreetLauncher
             m_steamPlay.IsEnabled = !m_busy;
             string exe = Game.ExePath(m_gameDir);
 
-            if (OperatingSystem.IsLinux() && Game.IsSupportedExe(exe) && ExeFix.Needed(exe))
+            if (!Game.HasGameData(m_gameDir))
+                m_cardGame.Set(StatusLevel.Error, "No game data",
+                    Game.IsDiscCopy(m_gameDir)
+                        ? "This folder is a copy of the DVD (Group*.cab), not an installed game: GLOBAL, CARS and TRACKS are missing, so the game crashes at start. Install the game and choose the installed folder."
+                        : "GLOBAL\\GlobalMemoryFile.bin is missing, so the game crashes at start. Choose the folder the game is installed in.",
+                    "Change folder", ChooseFolder);
+            else if (OperatingSystem.IsLinux() && Game.IsSupportedExe(exe) && ExeFix.Needed(exe))
                 m_cardGame.Set(StatusLevel.Warn, "Needs fix", "nfs.exe v1.1 crashes in Proton until its section headers are fixed.", "Fix exe",
                     () => Run("Fixing nfs.exe for Proton...", () => ExeFix.Apply(exe)));
             else if (Game.IsSupportedExe(exe))
@@ -521,8 +527,11 @@ namespace OpenProStreetLauncher
             else
                 m_cardGame.Set(StatusLevel.Error, "Unsupported", "This nfs.exe can't be patched. Use the unpacked 1.1 No-CD exe.", "Replace...", ReplaceExe);
 
-            if (Game.FindFile(m_gameDir, Game.Loader) != null)
+            if (Game.LoaderUsable(m_gameDir))
                 m_cardLoader.Set(StatusLevel.Ok, "Installed", "Ultimate ASI Loader is present next to nfs.exe.");
+            else if (Game.FindFile(m_gameDir, Game.Loader) != null)
+                m_cardLoader.Set(StatusLevel.Error, "Wrong version", "This dinput8.dll isn't the 32-bit (Win32) Ultimate ASI Loader, so the game can't load it and no plugin runs.", "Replace",
+                    () => Run("Installing the ASI loader...", () => Downloads.InstallLoader(m_gameDir)));
             else
                 m_cardLoader.Set(StatusLevel.Error, "Missing", "Without Ultimate ASI Loader, scripts/*.asi plugins won't load.", "Install",
                     () => Run("Installing the ASI loader...", () => Downloads.InstallLoader(m_gameDir)));
@@ -1051,7 +1060,14 @@ namespace OpenProStreetLauncher
         {
             string exe = Game.ExePath(m_gameDir);
             if (exe == null) { await Dialog.Show(this, "Can't start the game", "There's no nfs.exe in " + m_gameDir); return; }
-            bool ready = Game.FindFile(m_gameDir, Game.Loader) != null && Game.FindFile(Scripts, Game.ClientAsi) != null && Game.FindFile(Scripts, Game.MultiFixAsi) != null;
+            if (!Game.HasGameData(m_gameDir))
+            {
+                await Dialog.Show(this, "Can't start the game", Game.IsDiscCopy(m_gameDir)
+                    ? "This folder is a copy of the game DVD, not an installed game, so the game would crash right away. Install the game, then choose the folder it was installed in (usually C:\\Program Files (x86)\\Electronic Arts\\Need for Speed ProStreet)."
+                    : "The game's data (GLOBAL\\GlobalMemoryFile.bin) is missing from " + m_gameDir + ", so the game would crash right away. Choose the folder the game is installed in.");
+                return;
+            }
+            bool ready = Game.LoaderUsable(m_gameDir) && Game.FindFile(Scripts, Game.ClientAsi) != null && Game.FindFile(Scripts, Game.MultiFixAsi) != null;
             if (!ready && !await Dialog.Ask(this, "Not ready", "Some parts are missing, so OpenProStreet won't work. Start the game anyway?", "Start", "Cancel")) return;
 
             if (OperatingSystem.IsWindows())
@@ -1096,7 +1112,12 @@ namespace OpenProStreetLauncher
                 RefreshHome();
                 return;
             }
-            bool ready = Game.FindFile(m_gameDir, Game.Loader) != null && Game.FindFile(Scripts, Game.ClientAsi) != null && Game.FindFile(Scripts, Game.MultiFixAsi) != null;
+            if (!Game.HasGameData(m_gameDir))
+            {
+                await Dialog.Show(this, "Can't start the game", "The game's data (GLOBAL\\GlobalMemoryFile.bin) is missing from " + m_gameDir + ", so the game would crash right away. Choose the folder the game is installed in.");
+                return;
+            }
+            bool ready = Game.LoaderUsable(m_gameDir) && Game.FindFile(Scripts, Game.ClientAsi) != null && Game.FindFile(Scripts, Game.MultiFixAsi) != null;
             if (!ready && !await Dialog.Ask(this, "Not ready", "Some parts are missing, so OpenProStreet won't work. Start the game anyway?", "Start", "Cancel")) return;
             try
             {

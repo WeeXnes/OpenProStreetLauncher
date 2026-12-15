@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.IO;
 using System.IO.Compression;
@@ -750,6 +751,26 @@ static class Tests
               "RedactAnyIni masks tokens, keys and passwords in third-party configs");
         Check(Diagnostics.ExitCodeName(unchecked((int)0xC0000005)).Contains("ACCESS_VIOLATION") && Diagnostics.IsCrashExit(unchecked((int)0xC0000005)) &&
               !Diagnostics.IsCrashExit(0), "exit codes are named and crashes recognised");
+
+        // A DVD copy has no game data, and a 64-bit loader is told apart from the 32-bit one.
+        string disc = Path.Combine(root, "diag_disc");
+        Directory.CreateDirectory(disc);
+        File.WriteAllBytes(Path.Combine(disc, Game.ExeName), new byte[] { 0x4D, 0x5A });
+        File.WriteAllText(Path.Combine(disc, "Group1.cab"), "cab");
+        byte[] pe = new byte[0x100];
+        pe[0] = 0x4D; pe[1] = 0x5A; pe[0x3C] = 0x80;
+        pe[0x80] = (byte)'P'; pe[0x81] = (byte)'E'; pe[0x84] = 0x64; pe[0x85] = 0x86; // x64
+        File.WriteAllBytes(Path.Combine(disc, Game.Loader), pe);
+        Check(Game.IsDiscCopy(disc) && !Game.HasGameData(disc), "a DVD copy without GLOBAL is recognised");
+        Check(Game.PeMachine(Path.Combine(disc, Game.Loader)) == 0x8664 && !Game.LoaderUsable(disc), "a 64-bit dinput8.dll is not a usable loader");
+        List<string> discFindings = Diagnostics.Findings(disc, Array.Empty<string>());
+        Check(discFindings.Any(f => f.StartsWith("NO GAME DATA")) && discFindings.Any(f => f.Contains("not 32-bit")),
+              "findings name the missing game data and the 64-bit loader");
+        Directory.CreateDirectory(Path.Combine(disc, "GLOBAL"));
+        File.WriteAllText(Path.Combine(disc, "GLOBAL", "GlobalMemoryFile.bin"), "x");
+        pe[0x84] = 0x4C; pe[0x85] = 0x01;
+        File.WriteAllBytes(Path.Combine(disc, Game.Loader), pe);
+        Check(Game.HasGameData(disc) && !Game.IsDiscCopy(disc) && Game.LoaderUsable(disc), "installed game data and a 32-bit loader pass");
 
         // Client crash reports and the launch history come along, and show up in the summary.
         string appData2 = Path.Combine(root, "diag_appdata2");

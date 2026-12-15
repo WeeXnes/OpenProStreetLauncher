@@ -447,6 +447,15 @@ namespace OpenProStreetLauncher
                     sb.AppendLine("  " + l);
             }
 
+            if (OperatingSystem.IsWindows())
+            {
+                List<string> crashes = SafeGet(() => RecentGameCrashes(10)) ?? new List<string>();
+                sb.AppendLine();
+                sb.AppendLine("Recent nfs.exe crashes (Windows Event Log):");
+                if (crashes.Count == 0) sb.AppendLine("  (none in the last 14 days)");
+                foreach (string c in crashes) sb.AppendLine("  " + c);
+            }
+
             List<string> findings = Findings(gameDir, appDataDirs);
             sb.AppendLine();
             sb.AppendLine("Findings:");
@@ -471,7 +480,14 @@ namespace OpenProStreetLauncher
             string exe = Game.ExePath(gameDir);
             if (exe == null) found.Add("nfs.exe is missing.");
             else if (!Game.IsSupportedExe(exe)) found.Add("nfs.exe is not the unpacked v1.1 the client needs.");
-            if (Game.FindFile(gameDir, Game.Loader) == null) found.Add("dinput8.dll (Ultimate ASI Loader) is missing, so no plugin loads.");
+            if (!Game.HasGameData(gameDir))
+                found.Add(Game.IsDiscCopy(gameDir)
+                    ? "NO GAME DATA: this folder is a copy of the DVD (Group*.cab installer archives), not an installed game. GLOBAL/CARS/TRACKS are missing, so nfs.exe crashes at start (nfs.exe+0x2D98C1). Install the game and point the launcher at the installed folder."
+                    : "NO GAME DATA: GLOBAL\\GlobalMemoryFile.bin is missing, so nfs.exe crashes at start (nfs.exe+0x2D98C1).");
+            string loaderPath = Game.FindFile(gameDir, Game.Loader);
+            if (loaderPath == null) found.Add("dinput8.dll (Ultimate ASI Loader) is missing, so no plugin loads.");
+            else if (Game.PeMachine(loaderPath) != Game.MachineX86)
+                found.Add($"dinput8.dll is not 32-bit (PE machine 0x{Game.PeMachine(loaderPath):X}, the x64 Ultimate ASI Loader?): the game can't load it, so no plugin (OpenProStreet, MultiFix) runs. The launcher's Replace button installs the Win32 one.");
             if (Game.FindFile(scripts, Game.ClientAsi) == null) found.Add("OpenProStreetClient.asi is missing from scripts.");
             if (Game.FindFile(scripts, Game.DiscordSdk) == null && Game.FindFile(gameDir, Game.DiscordSdk) == null)
                 found.Add("discord_game_sdk.dll is missing next to the client.");
@@ -685,39 +701,88 @@ namespace OpenProStreetLauncher
 
         // ---- Windows crash records ----
 
+        const string CrashEventQuery =
+            "*[System[(Provider[@Name='Application Error'] or Provider[@Name='Windows Error Reporting'] or " +
+            "Provider[@Name='Application Hang'] or Provider[@Name='.NET Runtime']) and TimeCreated[timediff(@SystemTime) <= 1209600000]]]";
+
+        // Known crash sites in the unpacked nfs.exe v1.1, so the summary names the cause.
+        static readonly Dictionary<string, string> KnownCrashOffsets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "0x002d98c1", "game data missing: GLOBAL\\GlobalMemoryFile.bin couldn't be opened (not an installed game folder)" },
+        };
+
+        // Read through the event API rather than wevtutil's text, which is localized and in the
+        // console's code page.
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        static IEnumerable<System.Diagnostics.Eventing.Reader.EventRecord> CrashEvents(int max)
+        {
+            var query = new System.Diagnostics.Eventing.Reader.EventLogQuery("Application", System.Diagnostics.Eventing.Reader.PathType.LogName, CrashEventQuery)
+            {
+                ReverseDirection = true,
+            };
+            using var reader = new System.Diagnostics.Eventing.Reader.EventLogReader(query);
+            for (int i = 0; i < max; i++)
+            {
+                System.Diagnostics.Eventing.Reader.EventRecord record = reader.ReadEvent();
+                if (record == null) yield break;
+                yield return record;
+            }
+        }
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        static string Prop(System.Diagnostics.Eventing.Reader.EventRecord r, int i)
+        {
+            try { return i < r.Properties.Count ? Convert.ToString(r.Properties[i].Value, System.Globalization.CultureInfo.InvariantCulture) : ""; }
+            catch (Exception) { return ""; }
+        }
+
+        // "2026-12-15 01:11:26  nfs.exe+0x002d98c1  c0000005  C:\proostreet\nfs.exe  -> cause" from Application Error (1000).
+        static List<string> RecentGameCrashes(int max)
+        {
+            List<string> lines = new List<string>();
+            if (!OperatingSystem.IsWindows()) return lines;
+            foreach (var r in CrashEvents(500))
+            {
+                using (r)
+                {
+                    if (r.ProviderName != "Application Error" || r.Id != 1000) continue;
+                    if (!string.Equals(Prop(r, 0), Game.ExeName, StringComparison.OrdinalIgnoreCase)) continue;
+                    string module = Prop(r, 3), code = Prop(r, 6), offset = Prop(r, 7), path = Prop(r, 10);
+                    if (!code.StartsWith("0x")) code = "0x" + code;
+                    if (!offset.StartsWith("0x")) offset = "0x" + offset;
+                    string cause = string.Equals(module, Game.ExeName, StringComparison.OrdinalIgnoreCase) && KnownCrashOffsets.TryGetValue(offset, out string known) ? "  -> " + known : "";
+                    lines.Add($"{r.TimeCreated:yyyy-MM-dd HH:mm:ss}  {module}+{offset}  {code}  {path}{cause}");
+                    if (lines.Count >= max) break;
+                }
+            }
+            return lines;
+        }
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
         static string QueryCrashEvents()
         {
-            const string query = "*[System[(Provider[@Name='Application Error'] or Provider[@Name='Windows Error Reporting'] or " +
-                                 "Provider[@Name='Application Hang'] or Provider[@Name='.NET Runtime']) and TimeCreated[timediff(@SystemTime) <= 1209600000]]]";
-            ProcessStartInfo info = new ProcessStartInfo("wevtutil.exe")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-            };
-            foreach (string a in new[] { "qe", "Application", "/q:" + query, "/f:text", "/rd:true", "/c:300" }) info.ArgumentList.Add(a);
-            using Process p = Process.Start(info);
-            System.Threading.Tasks.Task<string> output = p.StandardOutput.ReadToEndAsync();
-            if (!p.WaitForExit(20000))
-            {
-                try { p.Kill(); } catch (Exception) { }
-                return "(wevtutil timed out)";
-            }
-            string text = output.Result;
-
-            // Only events about the game or the launcher.
-            string[] events = Regex.Split(text, @"(?=^Event\[\d+\]:)", RegexOptions.Multiline);
-            List<string> relevant = events.Where(e => e.Contains("nfs.exe", StringComparison.OrdinalIgnoreCase) ||
-                                                      e.Contains("OpenProStreet", StringComparison.OrdinalIgnoreCase))
-                                          .Take(25).ToList();
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("Application Error / WER / Hang / .NET Runtime events from the last 14 days mentioning nfs.exe or OpenProStreet (newest first).");
             sb.AppendLine("Look at: Faulting module name, Exception code, Fault offset.");
             sb.AppendLine();
-            if (relevant.Count == 0) sb.AppendLine("(none found)");
-            foreach (string e in relevant) sb.AppendLine(e.TrimEnd()).AppendLine();
+            if (!OperatingSystem.IsWindows()) return sb.ToString();
+            int kept = 0;
+            foreach (var r in CrashEvents(600))
+            {
+                using (r)
+                {
+                    string description = SafeGet(() => r.FormatDescription()) ?? "";
+                    string props = string.Join(" | ", Enumerable.Range(0, SafeGet(() => r.Properties.Count)).Select(i => Prop(r, i)));
+                    if (description.IndexOf("nfs.exe", StringComparison.OrdinalIgnoreCase) < 0 && props.IndexOf("nfs.exe", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        description.IndexOf("OpenProStreet", StringComparison.OrdinalIgnoreCase) < 0 && props.IndexOf("OpenProStreet", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    sb.AppendLine($"[{r.TimeCreated:yyyy-MM-dd HH:mm:ss}] {r.ProviderName} (event {r.Id})");
+                    sb.AppendLine("Data: " + props);
+                    sb.AppendLine(description.Trim());
+                    sb.AppendLine();
+                    if (++kept >= 30) break;
+                }
+            }
+            if (kept == 0) sb.AppendLine("(none found)");
             return sb.ToString();
         }
 
@@ -741,7 +806,10 @@ namespace OpenProStreetLauncher
             int dumps = 0;
             foreach (DirectoryInfo report in reports.OrderByDescending(d => d.LastWriteTimeUtc).Take(5))
             {
-                foreach (FileInfo f in report.GetFiles())
+                FileInfo[] files;
+                try { files = report.GetFiles(); }
+                catch (UnauthorizedAccessException) { continue; } // the machine-wide archive needs admin; the Event Log has the same facts
+                foreach (FileInfo f in files)
                 {
                     if (f.Name.EndsWith(".wer", StringComparison.OrdinalIgnoreCase) || f.Name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
                         f.Name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))

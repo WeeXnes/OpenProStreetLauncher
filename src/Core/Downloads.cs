@@ -294,7 +294,8 @@ namespace OpenProStreetLauncher
         public static void InstallLoader(string gameDir)
         {
             string dll = (Game.FindFile(gameDir, Game.Loader) ?? Path.Combine(gameDir, Game.Loader));
-            if (File.Exists(dll)) return;
+            // A 64-bit loader (the x64 download) can't load into the 32-bit game, so it's replaced.
+            if (File.Exists(dll) && Game.PeMachine(dll) == Game.MachineX86) return;
             string work = Path.Combine(Path.GetTempPath(), "openprostreet-loader-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(work);
             try
@@ -313,7 +314,8 @@ namespace OpenProStreetLauncher
                     if (expected.Length == 0 || !string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
                         throw new Exception("dinput8.dll doesn't match its SHA512 checksum, so it wasn't installed.");
                 }
-                File.Copy(fresh, dll);
+                File.Copy(fresh, dll, true);
+                foreach (string stale in Directory.GetFiles(gameDir, "dinput8-*.SHA512")) File.Delete(stale);
             }
             finally
             {

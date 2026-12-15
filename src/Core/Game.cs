@@ -50,6 +50,47 @@ namespace OpenProStreetLauncher
         public static string ExePath(string dir) => FindFile(dir, ExeName);
         public static bool IsGameDir(string dir) => ExePath(dir) != null;
 
+        // The first file the game opens; without it nfs.exe crashes on purpose at 0x6D98C1.
+        public static bool HasGameData(string dir)
+        {
+            string global = FindDir(dir, "GLOBAL");
+            return global != null && FindFile(global, "GlobalMemoryFile.bin") != null;
+        }
+
+        // The DVD's files copied as they are: the game data is still inside the installer's .cab files.
+        public static bool IsDiscCopy(string dir)
+        {
+            try { return !HasGameData(dir) && Directory.GetFiles(dir, "Group*.cab").Length > 0; }
+            catch (Exception) { return false; }
+        }
+
+        // The PE machine type of a dll or exe: 0x14C is 32-bit x86, 0x8664 is x64. 0 if unreadable.
+        public static ushort PeMachine(string path)
+        {
+            try
+            {
+                using FileStream f = File.OpenRead(path);
+                using BinaryReader r = new BinaryReader(f);
+                if (f.Length < 0x40 || r.ReadUInt16() != 0x5A4D) return 0;
+                f.Position = 0x3C;
+                int pe = r.ReadInt32();
+                if (pe <= 0 || pe + 6 > f.Length) return 0;
+                f.Position = pe;
+                if (r.ReadUInt32() != 0x00004550) return 0;
+                return r.ReadUInt16();
+            }
+            catch (Exception) { return 0; }
+        }
+
+        public const ushort MachineX86 = 0x14C;
+
+        // dinput8.dll next to nfs.exe that the 32-bit game can actually load.
+        public static bool LoaderUsable(string gameDir)
+        {
+            string loader = FindFile(gameDir, Loader);
+            return loader != null && PeMachine(loader) == MachineX86;
+        }
+
         // The scripts folder, created with the usual spelling when it isn't there.
         public static string ScriptsDir(string gameDir) => FindDir(gameDir, "scripts") ?? Path.Combine(gameDir, "scripts");
 
