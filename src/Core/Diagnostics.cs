@@ -498,7 +498,8 @@ namespace OpenProStreetLauncher
                     found.Add("GAME DATA IS NOT 1.1: none of the data files the official 1.1 patch replaces match it (" + string.Join(", ", unpatched) +
                               "). The unpacked 1.1 nfs.exe crashes at start on 1.0 data (nfs.exe+0x2D4D18). Install the official 1.1 patch on the game, then use the unpacked 1.1 exe.");
                 else if (unpatched.Count > 0)
-                    found.Add("Some 1.1 data files differ from the official 1.1 patch's (modded or from another region?): " + string.Join(", ", unpatched));
+                    found.Add("GAME DATA IS PARTLY 1.1: some files the official 1.1 patch replaces match it, these don't: " + string.Join(", ", unpatched) +
+                              ". A mix of 1.0 and 1.1 data (an incomplete patch, or 1.1 files copied over a 1.0 install) crashes at start in nfs.exe+0x2D3E40..0x2D3E4E or +0x2D4D18. Reinstall the game and apply the complete official 1.1 patch.");
             }
             if (Game.FindFile(scripts, Game.ClientIni) == null) found.Add("OpenProStreetClient.ini doesn't exist: the client runs on defaults (never saved in launcher Settings).");
 
@@ -774,6 +775,8 @@ namespace OpenProStreetLauncher
         static readonly Dictionary<string, string> KnownCrashOffsets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             { "0x002d98c1", "game data missing: GLOBAL\\GlobalMemoryFile.bin couldn't be opened (not an installed game folder)" },
+            { "0x002d3e40", "a loaded memory file (GLOBAL\\*MemoryFile.bin) has the wrong layout: 1.0 or partly patched game data with the 1.1 exe" },
+            { "0x002d3e4e", "a loaded memory file (GLOBAL\\*MemoryFile.bin) has the wrong layout: 1.0 or partly patched game data with the 1.1 exe" },
             { "0x002d4d18", "a loaded data file failed the game's chunk check: corrupt data, or 1.0 game data with the 1.1 exe (install the official 1.1 patch)" },
         };
 
