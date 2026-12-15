@@ -491,6 +491,15 @@ namespace OpenProStreetLauncher
             if (Game.FindFile(scripts, Game.ClientAsi) == null) found.Add("OpenProStreetClient.asi is missing from scripts.");
             if (Game.FindFile(scripts, Game.DiscordSdk) == null && Game.FindFile(gameDir, Game.DiscordSdk) == null)
                 found.Add("discord_game_sdk.dll is missing next to the client.");
+            if (Game.HasGameData(gameDir))
+            {
+                List<string> unpatched = UnpatchedDataFiles(gameDir);
+                if (unpatched.Count == PatchedDataFiles.Length)
+                    found.Add("GAME DATA IS NOT 1.1: none of the data files the official 1.1 patch replaces match it (" + string.Join(", ", unpatched) +
+                              "). The unpacked 1.1 nfs.exe crashes at start on 1.0 data (nfs.exe+0x2D4D18). Install the official 1.1 patch on the game, then use the unpacked 1.1 exe.");
+                else if (unpatched.Count > 0)
+                    found.Add("Some 1.1 data files differ from the official 1.1 patch's (modded or from another region?): " + string.Join(", ", unpatched));
+            }
             if (Game.FindFile(scripts, Game.ClientIni) == null) found.Add("OpenProStreetClient.ini doesn't exist: the client runs on defaults (never saved in launcher Settings).");
 
             try
@@ -560,6 +569,38 @@ namespace OpenProStreetLauncher
             return layers;
         }
 
+        // Data files the official 1.1 patch replaces. The unpacked 1.1 exe on unpatched 1.0 data
+        // crashes at start in the chunk check at nfs.exe+0x2D4D18 while loading them.
+        static readonly (string Path, string Sha256)[] PatchedDataFiles =
+        {
+            (@"GLOBAL\GlobalMemoryFile.bin", "e0ec8310b5f2b448dcaaec1192b27ddde10954eac26a83492274c74544684582"),
+            (@"GLOBAL\InGameMemoryFile.bin", "e162fdffe7d491f92899cfb735fdb8ce7d49456ac64fd91c9936051f3fe5ab34"),
+            (@"GLOBAL\PermanentMemoryFile.bin", "0b89a89cb5c7d1a287eff8c331a9722e6ca5abf62da221e05b5bf7c0c6f57ba2"),
+            (@"GLOBAL\CarHeadersMemoryFile.bin", "2b118f8a16b9876ca27ef54436959d9e07503f77c242a1397b5ab44d7b7a7806"),
+            (@"LANGUAGES\English_Global.bin", "b238a5b12955d62dcc57b46bcabb91f917ad6a67a0836b2a9205c0d13f3f3d69"),
+            (@"LANGUAGES\German_Global.bin", "d5c419771481a141e53d26fe0e67164db423813849d723b8abf8f98255484597"),
+        };
+
+        static string FindInGame(string gameDir, string relative)
+        {
+            string[] parts = relative.Split('\\');
+            string dir = Game.FindDir(gameDir, parts[0]);
+            return dir == null ? null : Game.FindFile(dir, parts[1]);
+        }
+
+        // The patched data files that are missing or differ from the 1.1 patch's.
+        internal static List<string> UnpatchedDataFiles(string gameDir)
+        {
+            List<string> bad = new List<string>();
+            foreach ((string rel, string sha) in PatchedDataFiles)
+            {
+                string file = FindInGame(gameDir, rel);
+                if (file == null) bad.Add(rel + " (missing)");
+                else if (!string.Equals(Sha256(file), sha, StringComparison.OrdinalIgnoreCase)) bad.Add(rel + " (differs)");
+            }
+            return bad;
+        }
+
         // ---- Game folder inventory ----
 
         static readonly string[] BinaryExtensions = { ".exe", ".dll", ".asi" };
@@ -609,6 +650,30 @@ namespace OpenProStreetLauncher
                     Describe(f, Path.GetRelativePath(gameDir, f));
                 int textures = SafeGet(() => Directory.GetFiles(scripts, "*.dds", SearchOption.AllDirectories).Length);
                 if (textures > 0) sb.AppendLine($"({textures} .dds texture files not listed)");
+            }
+
+            sb.AppendLine();
+            sb.AppendLine("[data files the 1.1 patch replaces]");
+            foreach ((string rel, string sha) in PatchedDataFiles)
+            {
+                string file = FindInGame(gameDir, rel);
+                if (file == null) { sb.AppendLine(rel + "  (missing)"); continue; }
+                FileInfo info = new FileInfo(file);
+                string actual = Sha256(file);
+                sb.AppendLine($"{rel,-60} {info.Length,12:N0}  {info.LastWriteTime:yyyy-MM-dd HH:mm}  sha256={actual}  {(string.Equals(actual, sha, StringComparison.OrdinalIgnoreCase) ? "= 1.1" : "!= 1.1")}");
+            }
+
+            foreach (string sub in new[] { "GLOBAL", "LANGUAGES" })
+            {
+                string dir = Game.FindDir(gameDir, sub);
+                if (dir == null) continue;
+                sb.AppendLine();
+                sb.AppendLine($"[{sub}, sizes and dates]");
+                foreach (string f in Directory.GetFiles(dir).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    FileInfo info = new FileInfo(f);
+                    sb.AppendLine($"{Path.GetRelativePath(gameDir, f),-60} {info.Length,12:N0}  {info.LastWriteTime:yyyy-MM-dd HH:mm}");
+                }
             }
 
             foreach (string sub in new[] { "MODS", "plugins", "update" })
@@ -709,6 +774,7 @@ namespace OpenProStreetLauncher
         static readonly Dictionary<string, string> KnownCrashOffsets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             { "0x002d98c1", "game data missing: GLOBAL\\GlobalMemoryFile.bin couldn't be opened (not an installed game folder)" },
+            { "0x002d4d18", "a loaded data file failed the game's chunk check: corrupt data, or 1.0 game data with the 1.1 exe (install the official 1.1 patch)" },
         };
 
         // Read through the event API rather than wevtutil's text, which is localized and in the

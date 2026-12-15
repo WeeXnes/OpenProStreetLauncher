@@ -771,6 +771,8 @@ static class Tests
         pe[0x84] = 0x4C; pe[0x85] = 0x01;
         File.WriteAllBytes(Path.Combine(disc, Game.Loader), pe);
         Check(Game.HasGameData(disc) && !Game.IsDiscCopy(disc) && Game.LoaderUsable(disc), "installed game data and a 32-bit loader pass");
+        Check(Diagnostics.Findings(disc, Array.Empty<string>()).Any(f => f.StartsWith("GAME DATA IS NOT 1.1")),
+              "data files that don't match the 1.1 patch are reported");
 
         // Client crash reports and the launch history come along, and show up in the summary.
         string appData2 = Path.Combine(root, "diag_appdata2");
