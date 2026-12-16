@@ -76,6 +76,11 @@ namespace OpenProStreetLauncher
             }
             int colon = host.IndexOf(':');
             if (colon >= 0) host = host.Substring(0, colon);
+            if (string.Equals(host, ClientSettings.DefaultAddress, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(host, "ops." + ClientSettings.DefaultAddress, StringComparison.OrdinalIgnoreCase))
+            {
+                return "https://ops.weexnes.dev/mods.json";
+            }
             int port = settings.EaNationHttpPort > 0 ? settings.EaNationHttpPort : ClientSettings.DefaultEaNationHttpPort;
             return $"http://{host}:{port}/mods.json";
         }
