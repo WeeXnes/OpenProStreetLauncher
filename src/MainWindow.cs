@@ -1070,6 +1070,8 @@ namespace OpenProStreetLauncher
             bool ready = Game.LoaderUsable(m_gameDir) && Game.FindFile(Scripts, Game.ClientAsi) != null && Game.FindFile(Scripts, Game.MultiFixAsi) != null;
             if (!ready && !await Dialog.Ask(this, "Not ready", "Some parts are missing, so OpenProStreet won't work. Start the game anyway?", "Start", "Cancel")) return;
 
+            await SyncServerModsBeforeLaunch();
+
             if (OperatingSystem.IsWindows())
             {
                 try
@@ -1119,6 +1121,8 @@ namespace OpenProStreetLauncher
             }
             bool ready = Game.LoaderUsable(m_gameDir) && Game.FindFile(Scripts, Game.ClientAsi) != null && Game.FindFile(Scripts, Game.MultiFixAsi) != null;
             if (!ready && !await Dialog.Ask(this, "Not ready", "Some parts are missing, so OpenProStreet won't work. Start the game anyway?", "Start", "Cancel")) return;
+
+            await SyncServerModsBeforeLaunch();
             try
             {
                 m_steam.Start(Steam.RunUrl(Steam.ShortcutAppId(exe)));
@@ -1474,6 +1478,8 @@ namespace OpenProStreetLauncher
             StackPanel page = Page();
             page.Spacing = 14;
 
+            Button syncServerMods = Ui.CompactButton("Sync server mods", false, SyncServerModsManual);
+            syncServerMods.VerticalAlignment = VerticalAlignment.Center;
             Button openFolder = Ui.CompactButton("Open folder", false, OpenModsFolder);
             openFolder.VerticalAlignment = VerticalAlignment.Center;
 
@@ -1481,8 +1487,16 @@ namespace OpenProStreetLauncher
             head.Children.Add(Ui.Stack(4,
                 Ui.Text("Mods", "h1"),
                 Ui.Text("Download curated car and rim packs, then select the archive here to extract cleanly into OpenProStreet's runtime MODS loader.", "subtitle")));
-            Grid.SetColumn(openFolder, 1);
-            head.Children.Add(openFolder);
+            StackPanel headActions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            headActions.Children.Add(syncServerMods);
+            headActions.Children.Add(openFolder);
+            Grid.SetColumn(headActions, 1);
+            head.Children.Add(headActions);
             page.Children.Add(head);
 
             m_modsFolder = Ui.Text("", "mono");
@@ -1510,6 +1524,51 @@ namespace OpenProStreetLauncher
         }
 
         void OpenModPage(ModPack pack) => OpenExternal(pack.Url);
+
+        async Task SyncServerModsBeforeLaunch()
+        {
+            if (string.IsNullOrEmpty(m_gameDir)) return;
+            try
+            {
+                ClientSettings cs = ClientSettings.Load(ClientSettings.PathIn(m_gameDir));
+                SetStatus("Checking server mods...");
+                ServerModSyncResult res = await Task.Run(() =>
+                    ServerMods.Sync(m_gameDir, cs, msg => Dispatcher.UIThread.Post(() => SetStatus(msg))));
+                if (res.Installed > 0 || res.Updated > 0 || res.Removed > 0)
+                    SetStatus(res.Summary);
+            }
+            catch (Exception ex)
+            {
+                // Non-fatal: still let the user launch offline or if the server HTTP port is unreachable.
+                SetStatus("Server mod sync skipped: " + ex.Message);
+            }
+        }
+
+        async void SyncServerModsManual()
+        {
+            if (string.IsNullOrEmpty(m_gameDir))
+            {
+                await Dialog.Show(this, "No game folder", "Choose or install Need for Speed: ProStreet first.");
+                return;
+            }
+            m_modsProgress.IsVisible = true;
+            m_modsNote.Text = "Checking server mod manifest...";
+            try
+            {
+                ClientSettings cs = ClientSettings.Load(ClientSettings.PathIn(m_gameDir));
+                ServerModSyncResult res = await Task.Run(() =>
+                    ServerMods.Sync(m_gameDir, cs, msg => Dispatcher.UIThread.Post(() => m_modsNote.Text = msg)));
+                m_modsNote.Text = res.Summary;
+            }
+            catch (Exception ex)
+            {
+                m_modsNote.Text = "Failed to sync server mods: " + ex.Message;
+            }
+            finally
+            {
+                m_modsProgress.IsVisible = false;
+            }
+        }
 
         async void OpenModsFolder()
         {
