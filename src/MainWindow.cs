@@ -63,6 +63,7 @@ namespace OpenProStreetLauncher
         TextBlock m_modsFolder, m_modsNote;
         ProgressBar m_modsProgress;
         CheckBox m_autoSyncMods;
+        StackPanel m_serverModsList;
         readonly List<ModCard> m_modCards = new List<ModCard>();
 
         // Settings shell + categories
@@ -1612,6 +1613,11 @@ namespace OpenProStreetLauncher
                 m_modCards.Add(new ModCard(pack, OpenModPage, InstallMod, RemoveMod));
             page.Children.Add(TwoColumnGrid(m_modCards.Cast<Control>().ToArray()));
 
+            m_serverModsList = new StackPanel { Spacing = 8 };
+            page.Children.Add(Ui.SectionCard("Server & SDK Mods", Icons.Package,
+                Ui.Text("Installed in OpenProStreetMods/. Managed server mods update automatically when Auto-Install is on in the panel.", "compact"),
+                m_serverModsList));
+
             m_modsProgress = new ProgressBar { Minimum = 0, Maximum = 1, IsIndeterminate = true, IsVisible = false };
             m_modsNote = Ui.Text("", "compact");
             page.Children.Add(Ui.Stack(8, m_modsProgress, m_modsNote));
@@ -1627,6 +1633,36 @@ namespace OpenProStreetLauncher
             ToolTip.SetTip(m_modsFolder, target ?? "");
             foreach (ModCard card in m_modCards)
                 card.Update(Mods.StatusOf(card.Pack, m_gameDir), !m_busy && canInstall);
+
+            if (m_serverModsList == null) return;
+            m_serverModsList.Children.Clear();
+            List<InstalledSdkMod> sdkMods = ServerMods.InstalledSdkMods(m_gameDir);
+            if (sdkMods.Count == 0)
+            {
+                m_serverModsList.Children.Add(Ui.Text(
+                    Game.IsGameDir(m_gameDir)
+                        ? "No SDK mods installed in OpenProStreetMods/ yet."
+                        : "Choose or install your game folder on Dashboard first.",
+                    "compact"));
+                return;
+            }
+
+            foreach (InstalledSdkMod mod in sdkMods)
+            {
+                Grid row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 2, 0, 2) };
+                string meta = string.IsNullOrEmpty(mod.Version)
+                    ? mod.Folder
+                    : $"v{mod.Version} · {mod.Folder}";
+                row.Children.Add(Ui.Stack(2,
+                    Ui.Text(mod.Name, "body"),
+                    Ui.Text(meta, "mono")));
+
+                Border pill = Ui.StatusPill(out TextBlock pillText, mod.IsManaged ? "Server" : "Local", "Surface3Brush", "TextSecondaryBrush");
+                Ui.SetPill(pill, pillText, mod.IsManaged ? "Server" : "Local", mod.IsManaged ? StatusLevel.Ok : StatusLevel.Neutral);
+                Grid.SetColumn(pill, 1);
+                row.Children.Add(pill);
+                m_serverModsList.Children.Add(row);
+            }
         }
 
         void OpenModPage(ModPack pack) => OpenExternal(pack.Url);
@@ -1673,6 +1709,7 @@ namespace OpenProStreetLauncher
                     m_activeModSync = null;
                     SetFooterProgress(false);
                     RefreshHome();
+                    if (m_page.Content == m_modsPage) RefreshMods();
                 }
             }
 
@@ -1712,6 +1749,7 @@ namespace OpenProStreetLauncher
             {
                 m_modsProgress.IsVisible = false;
                 m_modsProgress.IsIndeterminate = true;
+                RefreshMods();
             }
         }
 

@@ -33,9 +33,24 @@ namespace OpenProStreetLauncher
     sealed class ManagedModReceipt
     {
         [JsonPropertyName("folder")] public string Folder { get; set; } = "";
+        [JsonPropertyName("name")] public string Name { get; set; } = "";
         [JsonPropertyName("version")] public string Version { get; set; } = "";
         [JsonPropertyName("hash")] public string Hash { get; set; } = "";
         [JsonPropertyName("zipSha256")] public string ZipSha256 { get; set; } = "";
+    }
+
+    sealed class ManagedModsState
+    {
+        [JsonPropertyName("mods")] public Dictionary<string, ManagedModReceipt> Mods { get; set; } =
+            new Dictionary<string, ManagedModReceipt>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    sealed class InstalledSdkMod
+    {
+        public string Folder = "";
+        public string Name = "";
+        public string Version = "";
+        public bool IsManaged;
     }
 
     sealed class ServerModSyncResult
@@ -49,7 +64,8 @@ namespace OpenProStreetLauncher
     }
 
     // Synchronizes server-mandated auto-install SDK mods from the configured OpenProStreet server
-    // (/mods.json) into <GameDir>/OpenProStreetMods/<Folder>/.
+    // (/mods.json) into <GameDir>/OpenProStreetMods/<Folder>/ while storing receipts in
+    // <GameDir>/OpenProStreetMods/.ops_managed.json so per-mod BLAKE2b-256 directory hashes match CI.
     static class ServerMods
     {
         const string ReceiptFileName = ".ops_managed.json";
@@ -94,6 +110,31 @@ namespace OpenProStreetLauncher
         public static string SdkModsDir(string gameDir) =>
             string.IsNullOrWhiteSpace(gameDir) ? null : Path.Combine(gameDir, "OpenProStreetMods");
 
+        public static List<InstalledSdkMod> InstalledSdkMods(string gameDir)
+        {
+            List<InstalledSdkMod> list = new List<InstalledSdkMod>();
+            string modsRoot = SdkModsDir(gameDir);
+            if (string.IsNullOrEmpty(modsRoot) || !Directory.Exists(modsRoot)) return list;
+
+            ManagedModsState state = ReadState(Path.Combine(modsRoot, ReceiptFileName));
+            foreach (string dir in Directory.GetDirectories(modsRoot).OrderBy(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase))
+            {
+                string folder = Path.GetFileName(dir);
+                if (string.IsNullOrEmpty(folder) || folder.StartsWith('.')) continue;
+                if (Directory.GetFiles(dir, "*.opsmod", SearchOption.TopDirectoryOnly).Length == 0) continue;
+
+                state.Mods.TryGetValue(folder, out ManagedModReceipt receipt);
+                list.Add(new InstalledSdkMod
+                {
+                    Folder = folder,
+                    Name = !string.IsNullOrWhiteSpace(receipt?.Name) ? receipt.Name : folder,
+                    Version = receipt?.Version ?? "",
+                    IsManaged = receipt != null,
+                });
+            }
+            return list;
+        }
+
         public static ServerModSyncResult Sync(string gameDir, ClientSettings settings, Action<string> log = null, Action<double> onProgress = null)
         {
             ServerModSyncResult result = new ServerModSyncResult();
@@ -119,81 +160,149 @@ namespace OpenProStreetLauncher
                 .ToList();
 
             Directory.CreateDirectory(modsRoot);
-            HashSet<string> desiredFolders = new HashSet<string>(desired.Select(m => m.Folder), StringComparer.OrdinalIgnoreCase);
+            string statePath = Path.Combine(modsRoot, ReceiptFileName);
+            ManagedModsState state = ReadState(statePath);
+            bool stateDirty = false;
 
-            // Clean up previously auto-installed mods that were removed or unchecked in the panel.
+            // Migrate & clean up legacy per-folder .ops_managed.json receipts so they don't alter directory hashes.
             foreach (string dir in Directory.GetDirectories(modsRoot))
             {
-                string receiptPath = Path.Combine(dir, ReceiptFileName);
-                if (!File.Exists(receiptPath)) continue;
-                string name = Path.GetFileName(dir);
-                if (!desiredFolders.Contains(name))
+                string legacyPath = Path.Combine(dir, ReceiptFileName);
+                if (!File.Exists(legacyPath)) continue;
+                string folder = Path.GetFileName(dir);
+                ManagedModReceipt legacy = ReadReceipt(legacyPath);
+                if (legacy != null && !state.Mods.ContainsKey(folder))
                 {
-                    log?.Invoke($"Removing server mod {name}...");
-                    Directory.Delete(dir, true);
-                    result.Removed++;
+                    if (string.IsNullOrWhiteSpace(legacy.Folder)) legacy.Folder = folder;
+                    state.Mods[folder] = legacy;
                 }
+                File.Delete(legacyPath);
+                stateDirty = true;
             }
 
-            foreach (ServerModEntry mod in desired)
+            try
             {
-                string targetDir = Path.Combine(modsRoot, mod.Folder);
-                string receiptPath = Path.Combine(targetDir, ReceiptFileName);
-                ManagedModReceipt existing = ReadReceipt(receiptPath);
-                bool hasOpsmod = Directory.Exists(targetDir) &&
-                                 Directory.GetFiles(targetDir, "*.opsmod", SearchOption.TopDirectoryOnly).Length > 0;
+                HashSet<string> desiredFolders = new HashSet<string>(desired.Select(m => m.Folder), StringComparer.OrdinalIgnoreCase);
 
-                if (existing != null && hasOpsmod &&
-                    string.Equals(existing.Hash, mod.Hash ?? "", StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(existing.ZipSha256, mod.ZipSha256 ?? "", StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(existing.Version, mod.Version ?? "", StringComparison.OrdinalIgnoreCase))
+                // Clean up previously auto-installed mods that were removed or unchecked in the panel.
+                foreach (string folder in state.Mods.Keys.ToList())
                 {
-                    result.Unchanged++;
-                    continue;
+                    if (desiredFolders.Contains(folder)) continue;
+                    string targetDir = Path.Combine(modsRoot, folder);
+                    if (IsSafeFolderName(folder) && Directory.Exists(targetDir))
+                    {
+                        log?.Invoke($"Removing server mod {folder}...");
+                        Directory.Delete(targetDir, true);
+                        result.Removed++;
+                    }
+                    state.Mods.Remove(folder);
+                    stateDirty = true;
                 }
 
-                bool isUpdate = Directory.Exists(targetDir) && existing != null;
-                log?.Invoke($"{(isUpdate ? "Updating" : "Installing")} {mod.Name} v{mod.Version}...");
-
-                string tempZip = Path.Combine(modsRoot, $".{mod.Folder}.download.zip");
-                string stagingDir = Path.Combine(modsRoot, $".{mod.Folder}.staging");
-                try
+                foreach (ServerModEntry mod in desired)
                 {
-                    if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
-                    Downloads.SaveUrl(mod.DownloadUrl, tempZip, onProgress);
+                    string targetDir = Path.Combine(modsRoot, mod.Folder);
+                    state.Mods.TryGetValue(mod.Folder, out ManagedModReceipt existing);
+                    bool hasOpsmod = Directory.Exists(targetDir) &&
+                                     Directory.GetFiles(targetDir, "*.opsmod", SearchOption.TopDirectoryOnly).Length > 0;
 
-                    if (!string.IsNullOrWhiteSpace(mod.ZipSha256))
+                    if (existing != null && hasOpsmod &&
+                        string.Equals(existing.Hash, mod.Hash ?? "", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(existing.ZipSha256, mod.ZipSha256 ?? "", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(existing.Version, mod.Version ?? "", StringComparison.OrdinalIgnoreCase))
                     {
-                        string actualSha = Sha256Hex(tempZip);
-                        if (!string.Equals(actualSha, mod.ZipSha256.Trim(), StringComparison.OrdinalIgnoreCase))
-                            throw new Exception($"SHA-256 mismatch for {mod.Name} (expected {mod.ZipSha256}, got {actualSha}).");
+                        if (string.IsNullOrWhiteSpace(existing.Name) && !string.IsNullOrWhiteSpace(mod.Name))
+                        {
+                            existing.Name = mod.Name;
+                            stateDirty = true;
+                        }
+                        result.Unchanged++;
+                        continue;
                     }
 
-                    ExtractModZip(tempZip, mod.Folder, stagingDir);
+                    bool isUpdate = Directory.Exists(targetDir) && existing != null;
+                    log?.Invoke($"{(isUpdate ? "Updating" : "Installing")} {mod.Name} v{mod.Version}...");
 
-                    string receiptJson = JsonSerializer.Serialize(new ManagedModReceipt
+                    string tempZip = Path.Combine(modsRoot, $".{mod.Folder}.download.zip");
+                    string stagingDir = Path.Combine(modsRoot, $".{mod.Folder}.staging");
+                    try
                     {
-                        Folder = mod.Folder,
-                        Version = mod.Version ?? "",
-                        Hash = mod.Hash ?? "",
-                        ZipSha256 = mod.ZipSha256 ?? "",
-                    }, new JsonSerializerOptions { WriteIndented = true });
-                    File.WriteAllText(Path.Combine(stagingDir, ReceiptFileName), receiptJson);
+                        if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
+                        Downloads.SaveUrl(mod.DownloadUrl, tempZip, onProgress);
 
-                    if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
-                    Directory.Move(stagingDir, targetDir);
+                        if (!string.IsNullOrWhiteSpace(mod.ZipSha256))
+                        {
+                            string actualSha = Sha256Hex(tempZip);
+                            if (!string.Equals(actualSha, mod.ZipSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                                throw new Exception($"SHA-256 mismatch for {mod.Name} (expected {mod.ZipSha256}, got {actualSha}).");
+                        }
 
-                    if (isUpdate) result.Updated++;
-                    else result.Installed++;
+                        ExtractModZip(tempZip, mod.Folder, stagingDir);
+
+                        if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
+                        Directory.Move(stagingDir, targetDir);
+
+                        state.Mods[mod.Folder] = new ManagedModReceipt
+                        {
+                            Folder = mod.Folder,
+                            Name = mod.Name ?? mod.Folder,
+                            Version = mod.Version ?? "",
+                            Hash = mod.Hash ?? "",
+                            ZipSha256 = mod.ZipSha256 ?? "",
+                        };
+                        stateDirty = true;
+
+                        if (isUpdate) result.Updated++;
+                        else result.Installed++;
+                    }
+                    finally
+                    {
+                        if (File.Exists(tempZip)) File.Delete(tempZip);
+                        if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
+                    }
                 }
-                finally
-                {
-                    if (File.Exists(tempZip)) File.Delete(tempZip);
-                    if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
-                }
+            }
+            finally
+            {
+                if (stateDirty) SaveState(statePath, state);
             }
 
             return result;
+        }
+
+        static ManagedModsState ReadState(string path)
+        {
+            ManagedModsState normalized = new ManagedModsState();
+            try
+            {
+                if (!File.Exists(path)) return normalized;
+                ManagedModsState parsed = JsonSerializer.Deserialize<ManagedModsState>(File.ReadAllText(path));
+                if (parsed?.Mods != null)
+                {
+                    foreach (var kv in parsed.Mods)
+                    {
+                        if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
+                            normalized.Mods[kv.Key] = kv.Value;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return normalized;
+        }
+
+        static void SaveState(string path, ManagedModsState state)
+        {
+            if (state.Mods.Count == 0)
+            {
+                if (File.Exists(path)) File.Delete(path);
+                return;
+            }
+            string json = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
+            string temp = path + ".tmp";
+            File.WriteAllText(temp, json);
+            File.Move(temp, path, true);
         }
 
         static ManagedModReceipt ReadReceipt(string path)
