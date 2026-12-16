@@ -295,6 +295,13 @@ namespace OpenProStreetLauncher
             set => Save("ClientBranch", string.IsNullOrWhiteSpace(value) ? "master" : value.Trim());
         }
 
+        // Automatically download/update server-managed SDK mods on startup and before Play.
+        public static bool AutoSyncServerMods
+        {
+            get => new IniFile(FilePath).GetBool("Launcher", "AutoSyncServerMods", true);
+            set => Save("AutoSyncServerMods", value ? "1" : "0");
+        }
+
         // Launcher UI theme: "Dark" (default), "Light", or "System".
         public static string Theme
         {

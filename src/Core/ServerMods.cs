@@ -94,7 +94,7 @@ namespace OpenProStreetLauncher
         public static string SdkModsDir(string gameDir) =>
             string.IsNullOrWhiteSpace(gameDir) ? null : Path.Combine(gameDir, "OpenProStreetMods");
 
-        public static ServerModSyncResult Sync(string gameDir, ClientSettings settings, Action<string> log = null)
+        public static ServerModSyncResult Sync(string gameDir, ClientSettings settings, Action<string> log = null, Action<double> onProgress = null)
         {
             ServerModSyncResult result = new ServerModSyncResult();
             string url = ManifestUrlFor(settings);
@@ -160,7 +160,7 @@ namespace OpenProStreetLauncher
                 try
                 {
                     if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
-                    Downloads.SaveUrl(mod.DownloadUrl, tempZip);
+                    Downloads.SaveUrl(mod.DownloadUrl, tempZip, onProgress);
 
                     if (!string.IsNullOrWhiteSpace(mod.ZipSha256))
                     {

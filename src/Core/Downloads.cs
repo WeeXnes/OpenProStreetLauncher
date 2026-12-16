@@ -200,22 +200,38 @@ namespace OpenProStreetLauncher
             return new Version(v.Major, v.Minor, Math.Max(v.Build, 0));
         }
 
-        internal static void SaveUrl(string url, string target)
+        internal static void SaveUrl(string url, string target, Action<double> onProgress = null)
         {
             using HttpResponseMessage response = Http.Send(new HttpRequestMessage(HttpMethod.Get, url), HttpCompletionOption.ResponseHeadersRead);
             response.EnsureSuccessStatusCode();
+            long? total = response.Content.Headers.ContentLength;
             using Stream body = response.Content.ReadAsStream();
             using FileStream file = File.Create(target);
-            body.CopyTo(file);
+            if (onProgress == null)
+            {
+                body.CopyTo(file);
+                return;
+            }
+            byte[] buffer = new byte[32768];
+            long received = 0;
+            onProgress(total.HasValue && total.Value > 0 ? 0.0 : -1.0);
+            int read;
+            while ((read = body.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                file.Write(buffer, 0, read);
+                received += read;
+                if (total.HasValue && total.Value > 0)
+                    onProgress(Math.Min(1.0, (double)received / total.Value));
+            }
         }
 
         // Saves next to the target first, so a broken download never replaces a working file.
-        static void Save(string url, string target)
+        static void Save(string url, string target, Action<double> onProgress = null)
         {
             string temp = target + ".download";
             try
             {
-                SaveUrl(url, temp);
+                SaveUrl(url, temp, onProgress);
                 File.Move(temp, target, true);
             }
             finally
@@ -224,16 +240,16 @@ namespace OpenProStreetLauncher
             }
         }
 
-        static void SaveArtifact(Build build, string name, string target)
+        static void SaveArtifact(Build build, string name, string target, Action<double> onProgress = null)
         {
-            Save(OneDev + "/~api/artifacts/" + build.Id + "/contents/" + Uri.EscapeDataString(name), target);
+            Save(OneDev + "/~api/artifacts/" + build.Id + "/contents/" + Uri.EscapeDataString(name), target, onProgress);
         }
 
-        public static void InstallClient(string scripts, Build build, bool replaceAsi)
+        public static void InstallClient(string scripts, Build build, bool replaceAsi, Action<double> onProgress = null)
         {
             Directory.CreateDirectory(scripts);
             string asi = (Game.FindFile(scripts, Game.ClientAsi) ?? Path.Combine(scripts, Game.ClientAsi));
-            if (replaceAsi || !File.Exists(asi)) SaveArtifact(build, Game.ClientAsi, asi);
+            if (replaceAsi || !File.Exists(asi)) SaveArtifact(build, Game.ClientAsi, asi, onProgress);
             string sdk = (Game.FindFile(scripts, Game.DiscordSdk) ?? Path.Combine(scripts, Game.DiscordSdk));
             if (!File.Exists(sdk)) SaveArtifact(build, Game.DiscordSdk, sdk);
         }
@@ -291,17 +307,17 @@ namespace OpenProStreetLauncher
         }
 
         // The zip carries the SHA512 of its dll, and a file that doesn't match it is refused.
-        public static void InstallLoader(string gameDir)
+        public static void InstallLoader(string gameDir, bool overwrite = true, Action<double> onProgress = null)
         {
             string dll = (Game.FindFile(gameDir, Game.Loader) ?? Path.Combine(gameDir, Game.Loader));
-            // A 64-bit loader (the x64 download) can't load into the 32-bit game, so it's replaced.
-            if (File.Exists(dll) && Game.PeMachine(dll) == Game.MachineX86) return;
+            // A 64-bit loader (the x64 download) can't load into the 32-bit game, so it's always replaced.
+            if (!overwrite && File.Exists(dll) && Game.PeMachine(dll) == Game.MachineX86) return;
             string work = Path.Combine(Path.GetTempPath(), "openprostreet-loader-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(work);
             try
             {
                 string zip = Path.Combine(work, "loader.zip");
-                SaveUrl(LoaderUrl, zip);
+                SaveUrl(LoaderUrl, zip, onProgress);
                 string x = Path.Combine(work, "x");
                 ZipFile.ExtractToDirectory(zip, x);
                 string fresh = Path.Combine(x, Game.Loader);

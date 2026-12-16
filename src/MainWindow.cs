@@ -25,7 +25,8 @@ namespace OpenProStreetLauncher
         readonly Steam m_steam = Steam.Find();
         string m_gameDir = Program.InitialGameDir ?? Game.FindGameDir();
         Build m_latest;
-        bool m_latestFailed, m_busy, m_updateOffered;
+        bool m_latestFailed, m_busy, m_syncingMods, m_updateOffered;
+        Task m_activeModSync;
 
         readonly Button m_navHome, m_navInstall, m_navMods, m_navSettings;
         readonly ContentControl m_page = new ContentControl();
@@ -61,6 +62,7 @@ namespace OpenProStreetLauncher
         // Mods
         TextBlock m_modsFolder, m_modsNote;
         ProgressBar m_modsProgress;
+        CheckBox m_autoSyncMods;
         readonly List<ModCard> m_modCards = new List<ModCard>();
 
         // Settings shell + categories
@@ -110,6 +112,8 @@ namespace OpenProStreetLauncher
             MinHeight = 560;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             try { Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://OpenProStreetLauncher/assets/logo.png"))); } catch (Exception) { }
+            if (Program.ScreenshotDir == null && !string.IsNullOrEmpty(m_gameDir) && !Game.IsGameDir(m_gameDir))
+                m_gameDir = null;
 
             m_navHome = SideNav("Dashboard", Icons.Home, () => ShowPage(m_homePage));
             m_navMods = SideNav("Mods", Icons.Package, () => ShowPage(m_modsPage));
@@ -130,7 +134,7 @@ namespace OpenProStreetLauncher
             m_statusDot = new Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
             Ui.Bind(m_statusDot, Shape.FillProperty, "TextMutedBrush");
             m_status.VerticalAlignment = VerticalAlignment.Center;
-            m_footerProgress = new ProgressBar { IsIndeterminate = true, Width = 130, IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
+            m_footerProgress = new ProgressBar { Minimum = 0, Maximum = 1, IsIndeterminate = true, Width = 140, IsVisible = false, VerticalAlignment = VerticalAlignment.Center };
 
             StackPanel statusLeft = new StackPanel
             {
@@ -178,6 +182,7 @@ namespace OpenProStreetLauncher
                 }
                 await CheckForUpdate();
                 await CheckLauncherUpdate();
+                await SyncServerModsAsync(respectToggle: true);
             };
         }
 
@@ -308,8 +313,30 @@ namespace OpenProStreetLauncher
         {
             if (m_footer == null) return;
             bool have = Game.IsGameDir(m_gameDir);
-            m_footer.IsVisible = have && (m_page.Content == m_homePage || m_busy);
-            m_footerProgress.IsVisible = m_busy;
+            m_footer.IsVisible = have && (m_page.Content == m_homePage || m_busy || m_syncingMods);
+            m_footerProgress.IsVisible = m_busy || m_syncingMods;
+        }
+
+        void SetFooterProgress(bool visible, double fraction = -1)
+        {
+            if (m_footerProgress == null) return;
+            if (!visible)
+            {
+                m_footerProgress.IsVisible = false;
+                m_footerProgress.IsIndeterminate = true;
+                m_footerProgress.Value = 0;
+                return;
+            }
+            m_footerProgress.IsVisible = true;
+            if (fraction < 0)
+            {
+                m_footerProgress.IsIndeterminate = true;
+            }
+            else
+            {
+                m_footerProgress.IsIndeterminate = false;
+                m_footerProgress.Value = Math.Clamp(fraction, 0.0, 1.0);
+            }
         }
 
         static ScrollViewer ScrollablePage(Control content) => new ScrollViewer
@@ -509,8 +536,8 @@ namespace OpenProStreetLauncher
             Framerate.FixOnce(m_gameDir);
             m_uninstallGame.IsVisible = OperatingSystem.IsLinux() && GameUninstall.IsInLauncherPrefix(m_gameDir);
             m_uninstallGame.IsEnabled = !m_busy;
-            m_play.IsEnabled = !m_busy;
-            m_steamPlay.IsEnabled = !m_busy;
+            m_play.IsEnabled = !m_busy && !m_syncingMods;
+            m_steamPlay.IsEnabled = !m_busy && !m_syncingMods;
             string exe = Game.ExePath(m_gameDir);
 
             if (!Game.HasGameData(m_gameDir))
@@ -738,13 +765,25 @@ namespace OpenProStreetLauncher
             if (latest == null || current == null || latest <= current) return;
             if (!await Dialog.Ask(this, "Launcher update", "OpenProStreet Launcher " + build.Version + " is out. You have " + AppInfo.Version + ". Update now?", "Update", "Not now"))
                 return;
+            m_busy = true;
+            SetStatus("Updating the launcher...");
+            SetFooterProgress(true, -1);
+            UpdateFooterVisibility();
             string result;
             try { result = await Task.Run(() => SelfInstall.Update(false)); }
             catch (Exception e)
             {
+                SetStatus("");
                 await Dialog.Show(this, "Couldn't update the launcher", e.Message);
                 return;
             }
+            finally
+            {
+                m_busy = false;
+                SetFooterProgress(false);
+                RefreshHome();
+            }
+            SetStatus("Launcher updated.");
             if (await Dialog.Ask(this, "Launcher updated", result.Trim() + " Restart it now?", "Restart", "Later"))
             {
                 try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(SelfInstall.CurrentBinary) { UseShellExecute = false }); }
@@ -753,14 +792,31 @@ namespace OpenProStreetLauncher
             }
         }
 
-        Task InstallClient(bool replace) => Run(replace ? "Updating the client..." : "Installing the client...", () =>
+        Task InstallClient(bool replace)
         {
-            Build build = m_latest ?? Downloads.LatestClient(LauncherSettings.ClientBranch);
-            m_latest = build;
-            Downloads.InstallClient(Scripts, build, replace);
-            if (Game.FindFile(Scripts, Game.XtendedInputAsi) != null) Downloads.InstallXtendedInput(m_gameDir, replace);
-            if (Game.FindFile(Scripts, Game.HdReflectionsAsi) != null) Downloads.InstallHdReflections(m_gameDir, replace);
-        });
+            string baseMessage = replace ? "Updating the client..." : "Installing the client...";
+            return Run(baseMessage, (setStep, setProgress) =>
+            {
+                Build build = m_latest ?? Downloads.LatestClient(LauncherSettings.ClientBranch);
+                m_latest = build;
+                Downloads.InstallClient(Scripts, build, replace, p =>
+                {
+                    setProgress(p);
+                    if (p >= 0) setStep($"{baseMessage} {Math.Round(p * 100):0}%");
+                });
+                setProgress(-1);
+                if (Game.FindFile(Scripts, Game.XtendedInputAsi) != null)
+                {
+                    setStep("Updating controller support...");
+                    Downloads.InstallXtendedInput(m_gameDir, replace);
+                }
+                if (Game.FindFile(Scripts, Game.HdReflectionsAsi) != null)
+                {
+                    setStep("Updating HD reflections...");
+                    Downloads.InstallHdReflections(m_gameDir, replace);
+                }
+            });
+        }
 
         async Task<bool> EnsureWritable()
         {
@@ -796,19 +852,24 @@ namespace OpenProStreetLauncher
             RefreshHome();
         }
 
-        async Task Run(string message, Action work)
+        Task Run(string message, Action work) => Run(message, (_, _) => work());
+
+        async Task Run(string message, Action<Action<string>, Action<double>> work)
         {
             if (m_busy) return;
             if (!await EnsureWritable()) return;
             m_busy = true;
             SetStatus(message);
+            SetFooterProgress(true, -1);
             m_play.IsEnabled = false;
             m_steamPlay.IsEnabled = false;
             if (m_admin != null) m_admin.IsEnabled = false;
             UpdateFooterVisibility();
             try
             {
-                await Task.Run(work);
+                void ReportStep(string step) => Dispatcher.UIThread.Post(() => SetStatus(step));
+                void ReportProgress(double fraction) => Dispatcher.UIThread.Post(() => SetFooterProgress(true, fraction));
+                await Task.Run(() => work(ReportStep, ReportProgress));
                 SetStatus("Done.");
             }
             catch (Exception e)
@@ -819,8 +880,40 @@ namespace OpenProStreetLauncher
             finally
             {
                 m_busy = false;
+                SetFooterProgress(false);
                 RefreshHome();
             }
+        }
+
+        async Task AutoInstallDependencies()
+        {
+            if (!Game.IsGameDir(m_gameDir) || !Game.HasGameData(m_gameDir)) return;
+            string exe = Game.ExePath(m_gameDir);
+            await Run("Setting up OpenProStreet dependencies...", (setStep, setProgress) =>
+            {
+                if (OperatingSystem.IsLinux() && exe != null && Game.IsSupportedExe(exe) && ExeFix.Needed(exe))
+                {
+                    setStep("Fixing nfs.exe for Proton...");
+                    setProgress(-1);
+                    ExeFix.Apply(exe);
+                }
+                setStep("Installing Ultimate ASI Loader...");
+                Downloads.InstallLoader(m_gameDir, true, setProgress);
+                setStep("Installing XNFSPS MultiFix...");
+                setProgress(-1);
+                Downloads.InstallMultiFix(Scripts);
+                setStep("Installing OpenProStreet client...");
+                Build build = m_latest ?? Downloads.LatestClient(LauncherSettings.ClientBranch);
+                m_latest = build;
+                Downloads.InstallClient(Scripts, build, false, setProgress);
+                if (Game.FindFile(Scripts, Game.XtendedInputAsi) == null)
+                {
+                    setStep("Installing controller support...");
+                    setProgress(-1);
+                    Downloads.InstallXtendedInput(m_gameDir, false);
+                }
+            });
+            await SyncServerModsAsync(respectToggle: true);
         }
 
         async Task AddTexturePack()
@@ -943,6 +1036,7 @@ namespace OpenProStreetLauncher
             if (m_page.Content == m_settingsPage) LoadSettings();
             else if (m_page.Content == m_modsPage) RefreshMods();
             RefreshHome();
+            await AutoInstallDependencies();
         }
 
         async Task ReplaceExe()
@@ -1070,7 +1164,7 @@ namespace OpenProStreetLauncher
             bool ready = Game.LoaderUsable(m_gameDir) && Game.FindFile(Scripts, Game.ClientAsi) != null && Game.FindFile(Scripts, Game.MultiFixAsi) != null;
             if (!ready && !await Dialog.Ask(this, "Not ready", "Some parts are missing, so OpenProStreet won't work. Start the game anyway?", "Start", "Cancel")) return;
 
-            await SyncServerModsBeforeLaunch();
+            await SyncServerModsAsync(respectToggle: true);
 
             if (OperatingSystem.IsWindows())
             {
@@ -1122,7 +1216,7 @@ namespace OpenProStreetLauncher
             bool ready = Game.LoaderUsable(m_gameDir) && Game.FindFile(Scripts, Game.ClientAsi) != null && Game.FindFile(Scripts, Game.MultiFixAsi) != null;
             if (!ready && !await Dialog.Ask(this, "Not ready", "Some parts are missing, so OpenProStreet won't work. Start the game anyway?", "Start", "Cancel")) return;
 
-            await SyncServerModsBeforeLaunch();
+            await SyncServerModsAsync(respectToggle: true);
             try
             {
                 m_steam.Start(Steam.RunUrl(Steam.ShortcutAppId(exe)));
@@ -1502,12 +1596,23 @@ namespace OpenProStreetLauncher
             m_modsFolder = Ui.Text("", "mono");
             page.Children.Add(Ui.SourceChip(Icons.Folder, "MODS folder:", m_modsFolder));
 
+            m_autoSyncMods = new CheckBox
+            {
+                Content = "Automatically install & update server mods on startup and before Play",
+                IsChecked = LauncherSettings.AutoSyncServerMods,
+            };
+            m_autoSyncMods.IsCheckedChanged += (_, _) =>
+            {
+                LauncherSettings.AutoSyncServerMods = m_autoSyncMods.IsChecked ?? true;
+            };
+            page.Children.Add(m_autoSyncMods);
+
             m_modCards.Clear();
             foreach (ModPack pack in Mods.Catalog)
                 m_modCards.Add(new ModCard(pack, OpenModPage, InstallMod, RemoveMod));
             page.Children.Add(TwoColumnGrid(m_modCards.Cast<Control>().ToArray()));
 
-            m_modsProgress = new ProgressBar { IsIndeterminate = true, IsVisible = false };
+            m_modsProgress = new ProgressBar { Minimum = 0, Maximum = 1, IsIndeterminate = true, IsVisible = false };
             m_modsNote = Ui.Text("", "compact");
             page.Children.Add(Ui.Stack(8, m_modsProgress, m_modsNote));
             return ScrollablePage(page);
@@ -1515,6 +1620,7 @@ namespace OpenProStreetLauncher
 
         void RefreshMods()
         {
+            if (m_autoSyncMods != null) m_autoSyncMods.IsChecked = LauncherSettings.AutoSyncServerMods;
             string target = Mods.DefaultInstallDir(m_gameDir);
             bool canInstall = !string.IsNullOrEmpty(target);
             m_modsFolder.Text = canInstall ? target : "Set up or choose your game folder on Dashboard first";
@@ -1525,23 +1631,53 @@ namespace OpenProStreetLauncher
 
         void OpenModPage(ModPack pack) => OpenExternal(pack.Url);
 
-        async Task SyncServerModsBeforeLaunch()
+        async Task SyncServerModsAsync(bool respectToggle)
         {
-            if (string.IsNullOrEmpty(m_gameDir)) return;
-            try
+            if (!Game.IsGameDir(m_gameDir)) return;
+            if (respectToggle && !LauncherSettings.AutoSyncServerMods) return;
+            if (m_activeModSync != null)
             {
-                ClientSettings cs = ClientSettings.Load(ClientSettings.PathIn(m_gameDir));
-                SetStatus("Checking server mods...");
-                ServerModSyncResult res = await Task.Run(() =>
-                    ServerMods.Sync(m_gameDir, cs, msg => Dispatcher.UIThread.Post(() => SetStatus(msg))));
-                if (res.Installed > 0 || res.Updated > 0 || res.Removed > 0)
-                    SetStatus(res.Summary);
+                await m_activeModSync;
+                return;
             }
-            catch (Exception ex)
+
+            async Task RunSync()
             {
-                // Non-fatal: still let the user launch offline or if the server HTTP port is unreachable.
-                SetStatus("Server mod sync skipped: " + ex.Message);
+                m_syncingMods = true;
+                m_play.IsEnabled = false;
+                m_steamPlay.IsEnabled = false;
+                SetStatus("Synchronizing mods with server...");
+                SetFooterProgress(true, -1);
+                UpdateFooterVisibility();
+                try
+                {
+                    ClientSettings cs = ClientSettings.Load(ClientSettings.PathIn(m_gameDir));
+                    ServerModSyncResult res = await Task.Run(() => ServerMods.Sync(
+                        m_gameDir,
+                        cs,
+                        msg => Dispatcher.UIThread.Post(() => SetStatus("Synchronizing mods with server: " + msg)),
+                        p => Dispatcher.UIThread.Post(() => SetFooterProgress(true, p))));
+                    if (res.Installed > 0 || res.Updated > 0 || res.Removed > 0)
+                        SetStatus(res.Summary);
+                    else
+                        SetStatus("Ready to launch");
+                }
+                catch (Exception ex)
+                {
+                    // Non-fatal: still let the user launch offline or if the server HTTP port is unreachable.
+                    SetStatus("Server mod sync skipped: " + ex.Message);
+                }
+                finally
+                {
+                    m_syncingMods = false;
+                    m_activeModSync = null;
+                    SetFooterProgress(false);
+                    RefreshHome();
+                }
             }
+
+            m_activeModSync = RunSync();
+            await m_activeModSync;
         }
 
         async void SyncServerModsManual()
@@ -1552,12 +1688,20 @@ namespace OpenProStreetLauncher
                 return;
             }
             m_modsProgress.IsVisible = true;
-            m_modsNote.Text = "Checking server mod manifest...";
+            m_modsProgress.IsIndeterminate = true;
+            m_modsNote.Text = "Synchronizing mods with server...";
             try
             {
                 ClientSettings cs = ClientSettings.Load(ClientSettings.PathIn(m_gameDir));
-                ServerModSyncResult res = await Task.Run(() =>
-                    ServerMods.Sync(m_gameDir, cs, msg => Dispatcher.UIThread.Post(() => m_modsNote.Text = msg)));
+                ServerModSyncResult res = await Task.Run(() => ServerMods.Sync(
+                    m_gameDir,
+                    cs,
+                    msg => Dispatcher.UIThread.Post(() => m_modsNote.Text = msg),
+                    p => Dispatcher.UIThread.Post(() =>
+                    {
+                        if (p < 0) m_modsProgress.IsIndeterminate = true;
+                        else { m_modsProgress.IsIndeterminate = false; m_modsProgress.Value = Math.Clamp(p, 0.0, 1.0); }
+                    })));
                 m_modsNote.Text = res.Summary;
             }
             catch (Exception ex)
@@ -1567,6 +1711,7 @@ namespace OpenProStreetLauncher
             finally
             {
                 m_modsProgress.IsVisible = false;
+                m_modsProgress.IsIndeterminate = true;
             }
         }
 
