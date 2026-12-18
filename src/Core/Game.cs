@@ -91,6 +91,26 @@ namespace OpenProStreetLauncher
             return loader != null && PeMachine(loader) == MachineX86;
         }
 
+        // XNFSPS-MultiFix.asi links against the Visual C++ 2015-2022 runtime. In the 32-bit game it needs the x86 vcruntime140.dll
+        // (SysWOW64 on 64-bit Windows). Without it the ASI loader may pick up an x64 copy from PATH (Python etc.) and MultiFix
+        // fails with error 193, so its crash fixes never run. Wine/Proton ship their own runtime, so this is Windows only.
+        public const string VcRedistX86Url = "https://aka.ms/vs/17/release/vc_redist.x86.exe";
+
+        public static bool VcRuntimeX86Missing(string gameDir)
+        {
+            if (!OperatingSystem.IsWindows()) return false;
+            const string dll = "vcruntime140.dll";
+            string[] dirs = { Environment.GetFolderPath(Environment.SpecialFolder.SystemX86), gameDir, ScriptsDir(gameDir) };
+            foreach (string dir in dirs)
+            {
+                if (string.IsNullOrEmpty(dir)) continue;
+                string path = Path.Combine(dir, dll);  // Windows file names are case-insensitive
+                if (!File.Exists(path)) continue;
+                if (path != null && PeMachine(path) == MachineX86) return false;
+            }
+            return true;
+        }
+
         // The scripts folder, created with the usual spelling when it isn't there.
         public static string ScriptsDir(string gameDir) => FindDir(gameDir, "scripts") ?? Path.Combine(gameDir, "scripts");
 

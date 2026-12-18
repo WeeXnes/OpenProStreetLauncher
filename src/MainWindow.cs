@@ -48,6 +48,7 @@ namespace OpenProStreetLauncher
         TextBlock m_branchBannerText, m_conflictBannerText;
         Button m_returnToMaster, m_conflictDisableBtn;
         string m_conflictPath;
+        bool m_vcRuntimeMissing;
         StackPanel m_homeReady, m_homeEmpty;
 
         // Disc install (Linux)
@@ -106,6 +107,11 @@ namespace OpenProStreetLauncher
 
         public MainWindow()
         {
+            // The VC++ runtime is installed outside the launcher, so recheck when the user comes back to the window.
+            Activated += (_, _) =>
+            {
+                if (m_vcRuntimeMissing && Game.IsGameDir(m_gameDir) && !Game.VcRuntimeX86Missing(m_gameDir)) RefreshHome();
+            };
             Title = "OpenProStreet Launcher";
             Width = 1120;
             Height = 740;
@@ -565,7 +571,12 @@ namespace OpenProStreetLauncher
                     () => Run("Installing the ASI loader...", () => Downloads.InstallLoader(m_gameDir)));
 
             bool mfAsi = Game.FindFile(Scripts, Game.MultiFixAsi) != null, mfIni = Game.FindFile(Scripts, Game.MultiFixIni) != null;
-            if (mfAsi && mfIni)
+            m_vcRuntimeMissing = mfAsi && Game.VcRuntimeX86Missing(m_gameDir);
+            if (m_vcRuntimeMissing)
+                m_cardMultiFix.Set(StatusLevel.Error, "Needs runtime",
+                    "MultiFix needs the 32-bit (x86) Visual C++ 2015-2022 runtime, which isn't installed, so it won't load and its crash fixes don't run. Install vc_redist.x86.exe (the x64 one is not enough).",
+                    "Download", () => { OpenExternal(Game.VcRedistX86Url); return Task.CompletedTask; });
+            else if (mfAsi && mfIni)
                 m_cardMultiFix.Set(StatusLevel.Ok, "Installed", "XNFSPS MultiFix and its configuration file are present.");
             else
                 m_cardMultiFix.Set(StatusLevel.Error, "Missing", mfAsi ? "XNFSPS-MultiFix.ini is missing." : "Required companion plugin for OpenProStreet.", "Install",

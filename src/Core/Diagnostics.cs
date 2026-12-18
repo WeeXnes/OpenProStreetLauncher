@@ -488,6 +488,8 @@ namespace OpenProStreetLauncher
             if (loaderPath == null) found.Add("dinput8.dll (Ultimate ASI Loader) is missing, so no plugin loads.");
             else if (Game.PeMachine(loaderPath) != Game.MachineX86)
                 found.Add($"dinput8.dll is not 32-bit (PE machine 0x{Game.PeMachine(loaderPath):X}, the x64 Ultimate ASI Loader?): the game can't load it, so no plugin (OpenProStreet, MultiFix) runs. The launcher's Replace button installs the Win32 one.");
+            if (Game.FindFile(scripts, Game.MultiFixAsi) != null && Game.VcRuntimeX86Missing(gameDir))
+                found.Add("The 32-bit (x86) Visual C++ 2015-2022 runtime is missing (no x86 vcruntime140.dll in SysWOW64), so XNFSPS-MultiFix.asi fails to load (often error 193 when an x64 copy from PATH, e.g. Python, is found instead) and its crash fixes don't run. Install " + Game.VcRedistX86Url + ".");
             if (Game.FindFile(scripts, Game.ClientAsi) == null) found.Add("OpenProStreetClient.asi is missing from scripts.");
             if (Game.FindFile(scripts, Game.DiscordSdk) == null && Game.FindFile(gameDir, Game.DiscordSdk) == null)
                 found.Add("discord_game_sdk.dll is missing next to the client.");
